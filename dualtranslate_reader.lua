@@ -945,7 +945,7 @@ local function glossary_corrupt_note(current)
     return _("原术语表文件损坏，已备份为 glossary.json.corrupt；保存会用当前内容覆盖")
 end
 
-function dualtranslate:showGlossaryDialog(menu)
+function dualtranslate:showGlossaryDialog(menu, candidate_lines)
     local book_path = self:currentBookPath()
     if not book_path then return end
     local dir = self:getBookCacheDirectory(book_path)
@@ -953,12 +953,20 @@ function dualtranslate:showGlossaryDialog(menu)
     local description = _("只影响 MCP 导出；删除译文不会删除这里的内容")
     local corrupt_note = glossary_corrupt_note(current)
     if corrupt_note then description = corrupt_note .. "\n" .. description end
+    local input = Glossary.format(current.terms)
+    if type(candidate_lines) == "table" and #candidate_lines > 0 then
+        if input ~= "" then input = input .. "\n\n" end
+        input = input .. table.concat(candidate_lines, "\n")
+        description = string.format(
+            _("已加入 %d 个候选（只有原文）；补上译文后保存，留空的行不会保存。"),
+            #candidate_lines) .. "\n" .. description
+    end
     local dialog
     dialog = InputDialog:new{
         title = string.format(_("术语表（每行一条：原文=译文，最多 %d 条）"),
             Glossary.MAX_TERMS),
         description = description,
-        input = Glossary.format(current.terms),
+        input = input,
         input_hint = _("例如：\nDarcy=达西\nNetherfield=内瑟菲尔德"),
         -- Full-screen text editor: the on-screen keyboard would otherwise
         -- leave three visible lines for a whole glossary.
@@ -975,7 +983,28 @@ function dualtranslate:showGlossaryDialog(menu)
             {
                 text = _("保存"),
                 callback = function()
-                    local terms, stats = Glossary.parse(dialog:getInputText())
+                    local text = dialog:getInputText()
+                    local terms, stats = Glossary.parse(text)
+                    -- Untouched candidate lines are intentionally invalid
+                    -- ("Name="); do not report them as user mistakes.
+                    if type(candidate_lines) == "table" then
+                        local expected = {}
+                        for _, line in ipairs(candidate_lines) do
+                            expected[line] = true
+                        end
+                        local blank = 0
+                        for line in (text .. "\n"):gmatch("([^\n]*)\n") do
+                            -- U+3000 / NBSP are invisible in the editor but
+                            -- Glossary.parse trims them, so trim them here too.
+                            line = line:gsub("\227\128\128", " ")
+                                :gsub("\194\160", " ")
+                                :gsub("^%s+", ""):gsub("%s+$", "")
+                            if expected[line] then blank = blank + 1 end
+                        end
+                        if blank > 0 then
+                            stats.invalid = math.max(0, (stats.invalid or 0) - blank)
+                        end
+                    end
                     local saved, err = Glossary.save(dir, {
                         terms = terms,
                         style_guide = current.style_guide,
@@ -1124,6 +1153,73 @@ function dualtranslate:showGlossaryToolsDialog(menu)
         note(message)
     end
 
+    -- Copying a codex from another book used to replace the target file
+    -- outright, which loses any terms already entered for this book.  A series
+    -- usually wants the union; "来源覆盖" is there for a deliberate reset.
+    local function apply_payload(payload, source_label, current)
+        local confirm
+        local function run(mode)
+            UIManager:close(confirm)
+            local saved, stats, err
+            if mode == "replace" then
+                saved, err = Glossary.save(dir, payload)
+            else
+                saved, stats, err = Glossary.merge(dir, payload, mode)
+            end
+            if not saved then
+                note((mode == "replace" and _("覆盖失败：")
+                    or _("合并失败：")) .. tostring(err))
+                return
+            end
+            if mode == "replace" then
+                applied(string.format(_("已覆盖为 %s（%d 条，含风格指南）"),
+                    source_label, #saved.terms))
+                return
+            end
+            local message = string.format(
+                _("已合并 %s：新增 %d 条，覆盖 %d 条，保留 %d 条（共 %d 条）"),
+                source_label, stats.added or 0, stats.overwritten or 0,
+                stats.kept or 0, #saved.terms)
+            if stats.style_from_source then
+                message = message .. _("\n风格指南已采用来源")
+            end
+            if (stats.overflow or 0) > 0 then
+                message = message .. string.format(
+                    _("\n超出上限 %d 条未加入"), stats.overflow)
+            end
+            applied(message)
+        end
+        confirm = ButtonDialog:new{
+            title = string.format(
+                _("如何应用 %s？\n来源：%d 条术语 + 风格指南\n本书现有：%d 条术语\n"
+                    .. "合并只改术语；本书已有自定义风格指南时保留本书的。"),
+                source_label, #payload.terms, #current.terms),
+            buttons = {
+                {
+                    {
+                        text = _("取消"),
+                        callback = function() UIManager:close(confirm) end,
+                    },
+                    {
+                        text = _("整体替换"),
+                        callback = function() run("replace") end,
+                    },
+                },
+                {
+                    {
+                        text = _("合并（保留本书）"),
+                        callback = function() run("keep") end,
+                    },
+                    {
+                        text = _("合并（来源覆盖）"),
+                        callback = function() run("overwrite") end,
+                    },
+                },
+            },
+        }
+        UIManager:show(confirm)
+    end
+
     local function save_as_default()
         local current = Glossary.load(dir)
         if #current.terms == 0 then
@@ -1154,33 +1250,7 @@ function dualtranslate:showGlossaryToolsDialog(menu)
         end
         local current = Glossary.load(dir)
         local legacy_note = payload.legacy_default and _("（旧版共用默认）") or ""
-        local confirm
-        confirm = ButtonDialog:new{
-            title = string.format(
-                _("用默认术语表覆盖本书？\n默认%s：%d 条术语 + 风格指南\n本书现有：%d 条术语"),
-                legacy_note, #payload.terms, #current.terms),
-            buttons = {{
-                {
-                    text = _("取消"),
-                    callback = function() UIManager:close(confirm) end,
-                },
-                {
-                    text = _("覆盖"),
-                    callback = function()
-                        UIManager:close(confirm)
-                        local saved, save_err = Glossary.save(dir, payload)
-                        if not saved then
-                            note(_("载入默认术语表失败：") .. tostring(save_err))
-                            return
-                        end
-                        applied(string.format(
-                            _("已载入 %s 的默认术语表%s（%d 条，含风格指南）"),
-                            lang_label, legacy_note, #saved.terms))
-                    end,
-                },
-            }},
-        }
-        UIManager:show(confirm)
+        apply_payload(payload, string.format(_("默认术语表%s"), legacy_note), current)
     end
 
     local function copy_from_book()
@@ -1193,7 +1263,7 @@ function dualtranslate:showGlossaryToolsDialog(menu)
         local picker
         local function close_picker() UIManager:close(picker) end
         picker = ButtonDialog:new{
-            title = _("从哪本书复制术语表？（会覆盖本书的术语与风格指南）"),
+            title = _("从哪本书复制术语表？"),
             buttons = glossary_pick_row(sources,
                 function(entry)
                     return string.format("%s（%d 条）", tostring(entry.title),
@@ -1205,13 +1275,9 @@ function dualtranslate:showGlossaryToolsDialog(menu)
                         note(_("读取该书术语表失败：") .. tostring(err))
                         return
                     end
-                    local saved, save_err = Glossary.save(dir, payload)
-                    if not saved then
-                        note(_("复制失败：") .. tostring(save_err))
-                        return
-                    end
-                    applied(string.format(_("已从《%s》复制 %d 条术语（含风格指南）"),
-                        tostring(entry.title), #saved.terms))
+                    apply_payload(payload,
+                        string.format(_("《%s》"), tostring(entry.title)),
+                        Glossary.load(dir))
                 end, close_picker),
         }
         UIManager:show(picker)
@@ -1261,28 +1327,159 @@ function dualtranslate:showGlossaryToolsDialog(menu)
         local picker
         local function close_picker() UIManager:close(picker) end
         picker = ButtonDialog:new{
-            title = _("导入哪个术语表文件？（会覆盖本书的术语与风格指南）"),
+            title = _("导入哪个术语表文件？"),
             buttons = glossary_pick_row(files,
                 function(path)
                     return tostring(path):match("([^/]+)$") or tostring(path)
                 end,
                 function(path)
-                    local saved, err = Glossary.importFile(path, dir)
-                    if not saved then
+                    local payload, err = Glossary.loadFile(path)
+                    if not payload then
                         note(_("导入失败：") .. tostring(err))
                         return
                     end
-                    applied(string.format(_("已导入 %d 条术语（含风格指南）"),
-                        #saved.terms))
+                    apply_payload(payload,
+                        tostring(path):match("([^/]+)$") or tostring(path),
+                        Glossary.load(dir))
                 end, close_picker),
         }
         UIManager:show(picker)
     end
 
+    -- Scan the open book with the same paragraph parser the exporter uses and
+    -- open the editor with one "Name=" line per candidate.  This is a
+    -- suggestion, not an automatic glossary: the user fills the translations.
+    local function extract_candidates()
+        close()
+        local Epub = self.epub or require("dualtranslate_epub")
+        if type(Epub) ~= "table" or type(Epub.begin_segment_export) ~= "function" then
+            note(_("提取失败：EPUB 模块未加载"))
+            return
+        end
+        local hidden = false
+        local session
+        local progress = ProgressbarDialog:new{
+            title = _("正在从本书提取专有名词…"),
+            subtitle = _("正在打开 EPUB…"),
+            progress_max = 100,
+            refresh_time_seconds = 0.5,
+            dismissable = true,
+        }
+        local progress_on_close = progress.onCloseWidget
+        function progress:onCloseWidget()
+            -- Tap-outside means cancel, not "keep burning CPU and pop the
+            -- editor for whatever book is open now".  abort() also removes
+            -- the extraction directory.
+            hidden = true
+            if session then session:abort() end
+            UIManager:setDirty(nil, "ui")
+            return progress_on_close(self)
+        end
+        progress:show()
+        if UIManager.forceRePaint then UIManager:forceRePaint() end
+        local open_err
+        session, open_err = Epub.begin_segment_export{
+            book_path = book_path,
+            -- One segment per paragraph: the name counter wants whole
+            -- paragraphs, unlike an export where long text is split.
+            max_chars = 2147483647,
+        }
+        if not session then
+            UIManager:close(progress, "ui")
+            note(_("提取失败：") .. tostring(open_err))
+            return
+        end
+        if hidden then
+            -- The dialog was closed while the archive was opening (the open
+            -- itself blocks); nobody is waiting for the result now.
+            session:abort()
+            return
+        end
+        local total = session:chapter_count()
+        local function report(done)
+            if hidden then return end
+            local percentage = total > 0
+                and math.floor(done * 100 / total + 0.5) or 0
+            pcall(function()
+                progress.title = string.format("%s  %d%%",
+                    _("正在从本书提取专有名词…"), percentage)
+                progress.subtitle = string.format(_("文件：%d/%d"), done, total)
+                local group = progress[1] and progress[1][1]
+                if group and group[1] and group[1].setText then
+                    group[1]:setText(progress.title)
+                end
+                if group and group[2] and group[2].setText then
+                    group[2]:setText(progress.subtitle)
+                end
+                progress:reportProgress(percentage)
+                UIManager:setDirty(progress, "ui")
+            end)
+        end
+        local function finish()
+            local collected, collect_err = session:finish()
+            if not collected then
+                UIManager:close(progress, "ui")
+                note(_("提取失败：") .. tostring(collect_err))
+                return
+            end
+            -- Counting a 16k-segment book takes noticeable time on the device;
+            -- keep the bar on screen and say what it is doing instead of
+            -- closing it first and looking frozen.
+            if not hidden then
+                progress.subtitle = _("统计候选…")
+                pcall(function()
+                    local group = progress[1] and progress[1][1]
+                    if group and group[2] and group[2].setText then
+                        group[2]:setText(progress.subtitle)
+                    end
+                    UIManager:setDirty(progress, "ui")
+                end)
+                if UIManager.forceRePaint then UIManager.forceRePaint() end
+            end
+            local texts = {}
+            for _, segment in ipairs(collected.segments or {}) do
+                texts[#texts + 1] = segment.source
+            end
+            local current = Glossary.load(dir)
+            local candidates = Glossary.extractCandidates(texts,
+                { existing = current.terms })
+            UIManager:close(progress, "ui")
+            if #candidates == 0 then
+                note(_("没有找到出现两次以上的专有名词候选"))
+                return
+            end
+            local lines = {}
+            for _, candidate in ipairs(candidates) do
+                lines[#lines + 1] = candidate.source .. "="
+            end
+            self:showGlossaryDialog(menu, lines)
+        end
+        local step
+        step = function()
+            if session.aborted then return end
+            local ok, step_err = pcall(session.step, session, 0.2)
+            if not ok then
+                session:abort()
+                UIManager:close(progress, "ui")
+                note(_("提取失败：") .. tostring(step_err))
+                return
+            end
+            local done = session:processed()
+            if done < total then
+                report(done)
+                UIManager:scheduleIn(0.01, step)
+                return
+            end
+            report(total)
+            finish()
+        end
+        UIManager:scheduleIn(0.1, step)
+    end
+
     dialog = ButtonDialog:new{
         title = _("术语表工具\n在书之间复用术语：默认术语表（按目标语言分开保存）、"
-            .. "跨书复制、随书文件导出/导入。"
-            .. "复制、导入与载入默认会先确认；导出会覆盖书旁同名文件。"),
+            .. "跨书复制、随书文件导出/导入、从本书提取专有名词候选。"
+            .. "复制、导入与载入默认可选择合并或替换；导出会覆盖书旁同名文件。"),
         buttons = {
             {
                 {
@@ -1308,6 +1505,10 @@ function dualtranslate:showGlossaryToolsDialog(menu)
                 {
                     text = _("从书旁文件导入…"),
                     callback = function() import_file() end,
+                },
+                {
+                    text = _("从本书提取专有名词…"),
+                    callback = function() extract_candidates() end,
                 },
             },
             {
@@ -1365,6 +1566,7 @@ local JOB_STATUS_LABELS = {
     exported = _("已导出"),
     confirmed = _("已确认模型"),
     submitting = _("翻译中"),
+    importing = _("导入中"),
     committed = _("已导入书中"),
 }
 

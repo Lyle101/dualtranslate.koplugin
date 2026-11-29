@@ -14,6 +14,7 @@ import json
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Protocol
 
@@ -31,6 +32,23 @@ CM_FLAGS = {"context", "allow-partial"}
 READ_COMMANDS = frozenset({"list-jobs", "job-status", "get-segments", "cat"})
 # Commands that touch a whole book and must not be cut off by the short timeout.
 LONG_COMMANDS = frozenset({"import", "extract"})
+# Mirrors dtctl's IMPORT_STALE_SECONDS: an importing state with no progress
+# write for this long may belong to a dead process.
+IMPORT_STALE_SECONDS = 900
+
+
+def _progress_with_stale(state: dict) -> dict | None:
+    progress = state.get("progress")
+    if not isinstance(progress, dict):
+        return None
+    if state.get("status") != "importing":
+        return progress
+    updated = int(progress.get("updated_at") or state.get("updated_at") or 0)
+    if updated > 0 and time.time() - updated > IMPORT_STALE_SECONDS:
+        snapshot = dict(progress)
+        snapshot["stale"] = True
+        return snapshot
+    return progress
 
 
 class TransportError(RuntimeError):
@@ -153,6 +171,7 @@ class LocalTransport:
                     "model_name": state.get("model_name"),
                     "submitted": int(state.get("submitted") or 0),
                     "updated_at": int(state.get("updated_at") or 0),
+                    "progress": _progress_with_stale(state),
                 }
             )
         jobs.sort(key=lambda item: (item["created_at"], item["job_id"]), reverse=True)
@@ -230,6 +249,8 @@ class LocalTransport:
             "provider_id": state.get("provider_id"),
             "model_name": state.get("model_name"),
             "submitted": int(state.get("submitted") or 0),
+            "updated_at": int(state.get("updated_at") or 0),
+            "progress": _progress_with_stale(state),
         }
 
     def _get_segments(self, options: dict) -> dict:

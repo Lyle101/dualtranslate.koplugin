@@ -29,7 +29,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local ROOT = "/tmp/dt_open_temp_arity"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_open_temp_arity." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 assert(lfs.mkdir(ROOT))
 

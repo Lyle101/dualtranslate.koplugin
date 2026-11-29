@@ -131,7 +131,7 @@ command=".../tools/dtctl.sh rpc",no-pty,...            ssh-ed25519 AAAA... dualt
 
 - 译文数据：KOReader 数据目录 `cache/dualtranslate/books/<hash>/` 下的 `manifest.json`（服务列表、完成度、显示选择）、`entries/<provider>.json`（各服务的译文条目）、`glossary.json`（术语表 + 风格指南，只供 MCP 导出；与 manifest 分开，编辑它不会重建样式或触发重载）、`glossary.json.corrupt`（损坏文件的备份）与 `css-template.css`（预编译的样式规则，约 1.2 MB/书，可安全删除，下次打开/导入会自动重建；打开书后会自动回收 30 天未使用或总量超过 50 MB 的旧模板，跳过当前书，每轮最多删 20 份；还有剩余时开书 60 秒后继续，每 60 秒一轮直到没有进展（首轮仍受每进程 6h 节流）；活跃大书超过约 41 本时可能周期性重建）；旧版 `overlay.json` 迁移后保留为 `overlay.v2.bak`
 - 译文数据库：KOReader 数据目录 `dualtranslate_cache.sqlite3`（WAL 模式）。从旧版升级时会在启动阶段一次性迁移（100k 行约 1–2 分钟，屏幕会显示「正在升级译文缓存…」，旧库备份为 `.bak`）。
-- 默认术语表：`cache/dualtranslate/glossary.default.<目标语言>.json`（3.4.0 起按目标语言分开，不随任何书的删除而消失；当前语言还没有自己的默认表时会回退到旧的 `glossary.default.json`（存过该语言的默认后不再回退），并在确认框标注「旧版共用默认」）；导出的书名旁术语表是 `<书名>.dualtranslate-glossary.json`
+- 默认术语表：`cache/dualtranslate/glossary.default.<目标语言>.json`（3.4.0 起按目标语言分开，不随任何书的删除而消失；当前语言还没有自己的默认表时会回退到旧的 `glossary.default.json`（存过该语言的默认后不再回退），并在确认框标注「旧版共用默认」）；导出的书名旁术语表是 `<书名>.dualtranslate-glossary.json`。载入默认/跨书复制/文件导入可选合并（保留本书或来源覆盖）或整体替换；「术语表工具 → 从本书提取专有名词…」会把反复出现的人名/地名候选以 `原文=` 行放进编辑器，补译文后保存。
 - MCP 任务：`cache/dualtranslate/mcp/jobs/<job_id>/`（`job.json` 含原文、`meta.json` 索引、`options.json` 术语表/风格指南、`state.json`、`result.json`、`imported.txt` 分批导入账本）；**已全部导入**（`committed` 且 `submitted ≥ total`）超过 7 天的任务会在下次导入成功时自动删除，部分导入、导出中、待提交的任务不动；导出中途被杀、没有 `state.json` 的旧目录也会按目录时间清掉
 - 进度文件：`cache/dualtranslate/progress_*.txt`
 - 配置：KOReader 原生 `settings/dualtranslate.lua`（`dualtranslate_` 前缀键），旧版 `dualtranslate_configuration.lua` 自动迁移

@@ -8,7 +8,10 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local TEST_DIR = "/tmp/dualtranslate_epub_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local TMP = "/tmp/dt_epub_test." .. TEST_SUFFIX
+local TEST_DIR = TMP .. "/epub"
 os.execute("rm -rf " .. TEST_DIR)
 os.execute("mkdir -p " .. TEST_DIR .. "/META-INF")
 os.execute("mkdir -p " .. TEST_DIR .. "/OEBPS")
@@ -62,7 +65,7 @@ write("OEBPS/chap2.xhtml", [[<?xml version="1.0"?>
 
 -- 四章的小书，单独一个目录。 锚点路径缓存只有 3 槽，必须凑到第 4 个不同
 -- 章节才能把最久未用的一项挤出去，而上面的两章书要留给整书翻译的计数断言。
-local CACHE_DIR = "/tmp/dualtranslate_epub_cache_test"
+local CACHE_DIR = TMP .. "/cache"
 os.execute("rm -rf " .. CACHE_DIR)
 os.execute("mkdir -p " .. CACHE_DIR .. "/META-INF " .. CACHE_DIR .. "/OEBPS")
 local function write_cache(p, content)
@@ -106,7 +109,7 @@ do
         return { attributes = function() return nil end }
     end
     package.preload["dualtranslate_tools"] = function() return { mkdir_p = function() return true end, unzip_to = function() return true end, rmtree = function() return true end, stable_path_hash = function() return "x" end } end
-    package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp/dt_data" end } end
+    package.preload["datastorage"] = function() return { getDataDir = function() return TMP .. "/data" end } end
     package.preload["socket.url"] = function() return { escape = function(s) return s end, unescape = function(s) return s end } end
     local Epub = dofile("dualtranslate_epub.lua")
     local res, err = Epub:resolve("/books/x.epub", TEST_DIR, "1")
@@ -321,7 +324,7 @@ do
             stable_path_hash = function() return "x" end,
         }
     end
-    package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp/dt_data" end } end
+    package.preload["datastorage"] = function() return { getDataDir = function() return TMP .. "/data" end } end
     package.preload["socket.url"] = function() return { escape = function(s) return s end, unescape = function(s) return s end } end
     local Epub = dofile("dualtranslate_epub.lua")
 
@@ -458,10 +461,10 @@ do
         table.concat(parent_rows, " | "))
 
     -- 运行：整书翻译
-    local output_dir = "/tmp/dualtranslate_out1"
+    local output_dir = TMP .. "/out1"
     os.execute("rm -rf " .. output_dir)
     local translated_texts = {}
-    local progress_path = "/tmp/dualtranslate_prog.txt"
+    local progress_path = TMP .. "/prog.txt"
     local progress_seen
     local result, err = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "all", fragment = "1",
@@ -489,7 +492,7 @@ do
     check("整书翻译章节数", result and result.chapters == 2)
     check("整书翻译段落数", result and result.translated == 6, "got " .. tostring(result and result.translated))
     -- overlay 持久化 chapters 覆盖标记（整书=2 章）
-    local saved1 = io.open("/tmp/dualtranslate_out1/overlay.json", "r")
+    local saved1 = io.open(TMP .. "/out1/overlay.json", "r")
     local saved1_line = saved1 and saved1:read("*l")
     if saved1 then saved1:close() end
     check("整书 chapters 覆盖标记", saved1_line and saved1_line:match(":2:microsoft_free$") ~= nil, tostring(saved1_line))
@@ -498,9 +501,9 @@ do
     check("进度文件格式", progress_seen and progress_seen:match("^(%d+)|(%d+)|(%d+)|(%d+)|(%d+)|(%d+)$") ~= nil, tostring(progress_seen))
 
     -- 章节模式（span=1）
-    local output_dir2 = "/tmp/dualtranslate_out2"
+    local output_dir2 = TMP .. "/out2"
     os.execute("rm -rf " .. output_dir2)
-    local progress_path2 = "/tmp/dualtranslate_prog2.txt"
+    local progress_path2 = TMP .. "/prog2.txt"
     local result2, err2 = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "span", fragment = "2", span = 1,
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
@@ -512,21 +515,21 @@ do
     check("章节模式只翻一章", result2 and result2.chapters == 1)
     check("章节模式段落数", result2 and result2.translated == 1)
     -- 章节模式写 chapters=[2]（本次只覆盖第 2 章）且不写 complete
-    local saved2 = io.open("/tmp/dualtranslate_out2/overlay.json", "r")
+    local saved2 = io.open(TMP .. "/out2/overlay.json", "r")
     local saved2_line = saved2 and saved2:read("*l")
     if saved2 then saved2:close() end
     check("章节模式 chapters 覆盖标记", saved2_line and saved2_line:match("^saved:false:%d+:1:microsoft_free$") ~= nil, tostring(saved2_line))
 
     -- 锚点范围（第二刀）：一个 XHTML 里只翻 from..to 之间的段落。
     -- chap1 的候选依次是 h1、p1、p2、p3、p4（p 里的 img 段落不算）。
-    local output_dir_range = "/tmp/dualtranslate_out_range"
+    local output_dir_range = TMP .. "/out_range"
     os.execute("rm -rf " .. output_dir_range)
     local range_texts = {}
     local range_result, range_err = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "p1", to = "p3" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_range.txt", output_dir = output_dir_range,
+        progress_path = TMP .. "/prog_range.txt", output_dir = output_dir_range,
         translate = function(text) range_texts[#range_texts + 1] = text return "T:" .. text end,
         translate_batch = function(texts)
             local out = {}
@@ -562,13 +565,13 @@ do
             .. tostring(range_rows[1] and range_rows[1].to)))
 
     -- 范围内有一段失败：覆盖表在，但不能算完成（条目显示「部分」）
-    local output_dir_half = "/tmp/dualtranslate_out_half"
+    local output_dir_half = TMP .. "/out_half"
     os.execute("rm -rf " .. output_dir_half)
     local half_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "p1", to = "p3" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_half.txt", output_dir = output_dir_half,
+        progress_path = TMP .. "/prog_half.txt", output_dir = output_dir_half,
         translate = function(text)
             if text:find("first", 1, true) then return nil end
             return "T:" .. text
@@ -586,13 +589,13 @@ do
 
     -- 终点锚点在 XHTML 里不存在：切片放宽到文件尾，检查点必须记 to=nil，
     -- 否则覆盖换算会按原来的窄终点标，后面翻过的条目显示未译
-    local output_dir_missing = "/tmp/dualtranslate_out_missing"
+    local output_dir_missing = TMP .. "/out_missing"
     os.execute("rm -rf " .. output_dir_missing)
     local missing_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "p1", to = "no-such-anchor" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_missing.txt",
+        progress_path = TMP .. "/prog_missing.txt",
         output_dir = output_dir_missing,
         translate = function(text) return "T:" .. text end,
     })
@@ -607,13 +610,13 @@ do
         missing_rows and tostring(missing_rows[1] and missing_rows[1].to))
 
     -- 同一文件给整文件范围：覆盖度必须是「已翻译」
-    local output_dir_whole = "/tmp/dualtranslate_out_whole"
+    local output_dir_whole = TMP .. "/out_whole"
     os.execute("rm -rf " .. output_dir_whole)
     local whole_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1 } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_whole.txt", output_dir = output_dir_whole,
+        progress_path = TMP .. "/prog_whole.txt", output_dir = output_dir_whole,
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) local out = {} for i, t in ipairs(texts) do out[i] = "B:" .. t end return out end,
     })
@@ -630,13 +633,13 @@ do
         and type(whole_state.entry_ranges))
 
     -- 锚点不存在：往文件边界放宽，宁可多翻也不能漏
-    local output_dir_missing = "/tmp/dualtranslate_out_missing"
+    local output_dir_missing = TMP .. "/out_missing"
     os.execute("rm -rf " .. output_dir_missing)
     local missing_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "nope", to = "p2" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_missing.txt", output_dir = output_dir_missing,
+        progress_path = TMP .. "/prog_missing.txt", output_dir = output_dir_missing,
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) local out = {} for i, t in ipairs(texts) do out[i] = "B:" .. t end return out end,
     })
@@ -644,14 +647,14 @@ do
         tostring(missing_result and missing_result.translated))
 
     -- 锚点落在段落内的行内元素上：包含它的那一段也要翻（否则整段丢失）
-    local output_dir_inline = "/tmp/dualtranslate_out_inline"
+    local output_dir_inline = TMP .. "/out_inline"
     os.execute("rm -rf " .. output_dir_inline)
     local inline_texts = {}
     local inline_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "inline", to = "p3" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_inline.txt", output_dir = output_dir_inline,
+        progress_path = TMP .. "/prog_inline.txt", output_dir = output_dir_inline,
         translate = function(text) inline_texts[#inline_texts + 1] = text return "T:" .. text end,
         translate_batch = function(texts)
             local out = {}
@@ -664,13 +667,13 @@ do
         inline_result and (inline_result.translated .. " " .. tostring(inline_texts[1])))
 
     -- from == to（相邻条目共用锚点）放宽到文件末尾，而不是丢掉整条选择
-    local output_dir_same = "/tmp/dualtranslate_out_same"
+    local output_dir_same = TMP .. "/out_same"
     os.execute("rm -rf " .. output_dir_same)
     local same_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "p1", to = "p1" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_same.txt", output_dir = output_dir_same,
+        progress_path = TMP .. "/prog_same.txt", output_dir = output_dir_same,
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) local out = {} for i, t in ipairs(texts) do out[i] = "B:" .. t end return out end,
     })
@@ -678,13 +681,13 @@ do
         tostring(same_result and same_result.translated))
 
     -- 重复 id：终点取最后一次出现，范围只会变宽
-    local output_dir_dup = "/tmp/dualtranslate_out_dup"
+    local output_dir_dup = TMP .. "/out_dup"
     os.execute("rm -rf " .. output_dir_dup)
     local dup_result = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "selection",
         chapter_ranges = { { index = 1, from = "p1", to = "dup" } },
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog_dup.txt", output_dir = output_dir_dup,
+        progress_path = TMP .. "/prog_dup.txt", output_dir = output_dir_dup,
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) local out = {} for i, t in ipairs(texts) do out[i] = "B:" .. t end return out end,
     })
@@ -694,14 +697,14 @@ do
 
 
     -- 取消标志
-    local output_dir3 = "/tmp/dualtranslate_out3"
+    local output_dir3 = TMP .. "/out3"
     os.execute("rm -rf " .. output_dir3)
-    local cancel_flag = "/tmp/dualtranslate_cancel.txt"
+    local cancel_flag = TMP .. "/cancel.txt"
     local f = io.open(cancel_flag, "w"); f:write("x"); f:close()
     local result3 = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dualtranslate_prog3.txt", output_dir = output_dir3,
+        progress_path = TMP .. "/prog3.txt", output_dir = output_dir3,
         cancel_path = cancel_flag,
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) local out = {} for i, t in ipairs(texts) do out[i] = "B:" .. t end return out end,
@@ -711,13 +714,13 @@ do
 
     -- 3.2.1: 引擎连续失败达到阈值就停，返回 engine_down（让阅读器提示换引擎），
     -- 而不是把整本书跑成「0 段成功」或「N 段失败」。
-    local output_dir_down = "/tmp/dualtranslate_out_down"
+    local output_dir_down = TMP .. "/out_down"
     os.execute("rm -rf " .. output_dir_down)
     local attempts = 0
     local down = Epub2:translate_overlay({
         book_path = "/books/x.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "google_free",
-        progress_path = "/tmp/dualtranslate_prog_down.txt", output_dir = output_dir_down,
+        progress_path = TMP .. "/prog_down.txt", output_dir = output_dir_down,
         engine_failure_threshold = 1,
         translate = function()
             attempts = attempts + 1
@@ -734,14 +737,14 @@ do
     local bad_res, bad_err = Epub2:translate_overlay({
         book_path = "/books/x.txt", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "system",
-        progress_path = "/tmp/p.txt", output_dir = "/tmp/out4",
+        progress_path = TMP .. "/p.txt", output_dir = TMP .. "/out4",
         translate = function(text) return "T" end,
         translate_batch = function(texts) return {} end,
     })
     check("非 EPUB 报错", bad_res == nil and bad_err and bad_err:find("EPUB") ~= nil)
 
     -- M2: 章节文件读不到（坏书）必须报错，不能当成“0 段成功”
-    local broken_dir = "/tmp/dualtranslate_epub_broken"
+    local broken_dir = TMP .. "/epub_broken"
     os.execute("rm -rf " .. broken_dir)
     os.execute("mkdir -p " .. broken_dir .. "/META-INF " .. broken_dir .. "/OEBPS/Text")
     local write_file = function(path, content)
@@ -754,11 +757,11 @@ do
     write_file(broken_dir .. "/OEBPS/content.opf",
         [[<package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="c1" href="Text/missing.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>]])
     unpack_source = broken_dir
-    os.execute("rm -rf /tmp/dt_broken_out")
+    os.execute("rm -rf " .. TMP .. "/dt_broken_out")
     local broken_result, broken_err = Epub2:translate_overlay({
         book_path = "/books/broken.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "system",
-        progress_path = "/tmp/dt_broken_prog.txt", output_dir = "/tmp/dt_broken_out",
+        progress_path = TMP .. "/dt_broken_prog.txt", output_dir = TMP .. "/dt_broken_out",
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) return texts end,
     })
@@ -766,7 +769,7 @@ do
         and broken_err:find("无法读取", 1, true) ~= nil, tostring(broken_err))
 
     -- M2: 纯图片书（章节可读但 0 段）仍然算成功
-    local image_dir = "/tmp/dualtranslate_epub_images"
+    local image_dir = TMP .. "/epub_images"
     os.execute("rm -rf " .. image_dir)
     os.execute("mkdir -p " .. image_dir .. "/META-INF " .. image_dir .. "/OEBPS/Text")
     write_file(image_dir .. "/META-INF/container.xml",
@@ -776,11 +779,11 @@ do
     write_file(image_dir .. "/OEBPS/Text/pic.xhtml",
         [[<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="pic.jpg"/></body></html>]])
     unpack_source = image_dir
-    os.execute("rm -rf /tmp/dt_image_out")
+    os.execute("rm -rf " .. TMP .. "/dt_image_out")
     local image_result, image_err = Epub2:translate_overlay({
         book_path = "/books/images.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "system",
-        progress_path = "/tmp/dt_image_prog.txt", output_dir = "/tmp/dt_image_out",
+        progress_path = TMP .. "/dt_image_prog.txt", output_dir = TMP .. "/dt_image_out",
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) return texts end,
     })
@@ -791,7 +794,7 @@ do
     -- R2: 混合可读/不可读章节：可读章节照常翻译，缺失章节必须进
     -- failed_chapters，且 complete 不能被置为 true（否则逐章模式会永久跳过
     -- 缺章）。
-    local mixed_dir = "/tmp/dualtranslate_epub_mixed"
+    local mixed_dir = TMP .. "/epub_mixed"
     os.execute("rm -rf " .. mixed_dir)
     os.execute("mkdir -p " .. mixed_dir .. "/META-INF " .. mixed_dir .. "/OEBPS/Text")
     write_file(mixed_dir .. "/META-INF/container.xml",
@@ -801,12 +804,12 @@ do
     write_file(mixed_dir .. "/OEBPS/Text/ok.xhtml",
         [[<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Only readable paragraph.</p></body></html>]])
     unpack_source = mixed_dir
-    os.execute("rm -rf /tmp/dt_mixed_out")
+    os.execute("rm -rf " .. TMP .. "/dt_mixed_out")
     last_manifest = nil
     local mixed_result, mixed_err = Epub2:translate_overlay({
         book_path = "/books/mixed.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "system",
-        progress_path = "/tmp/dt_mixed_prog.txt", output_dir = "/tmp/dt_mixed_out",
+        progress_path = TMP .. "/dt_mixed_prog.txt", output_dir = TMP .. "/dt_mixed_out",
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts) return texts end,
     })
@@ -821,7 +824,7 @@ do
 
     -- checkpoint 节流：300 段 = 7 个 batch（48/批），每 5 批写一次，
     -- 因此只有第 5 批与收尾各写一次 entries（旧行为每批一次 = 7 次）。
-    local big_dir = "/tmp/dualtranslate_epub_big"
+    local big_dir = TMP .. "/epub_big"
     os.execute("rm -rf " .. big_dir)
     os.execute("mkdir -p " .. big_dir .. "/META-INF " .. big_dir .. "/OEBPS/Text")
     write_file(big_dir .. "/META-INF/container.xml",
@@ -836,13 +839,13 @@ do
         '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
         .. table.concat(big_paragraphs) .. "</body></html>")
     unpack_source = big_dir
-    os.execute("rm -rf /tmp/dt_big_out")
+    os.execute("rm -rf " .. TMP .. "/dt_big_out")
     save_entries_calls = 0
     last_entries = nil
     local big_result, big_err = Epub2:translate_overlay({
         book_path = "/books/big.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-        progress_path = "/tmp/dt_big_prog.txt", output_dir = "/tmp/dt_big_out",
+        progress_path = TMP .. "/dt_big_prog.txt", output_dir = TMP .. "/dt_big_out",
         translate = function(text) return "T:" .. text end,
         translate_batch = function(texts)
             local out = {}

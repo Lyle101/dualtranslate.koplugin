@@ -14,9 +14,12 @@ end
 -- 1. Epub builds context per candidate and threads it through
 -- ============================================================
 print("== 1. Epub context contract ==")
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local CONTEXT_ROOT = "/tmp/dt_context." .. TEST_SUFFIX
 do
-    local TEST_DIR = "/tmp/dt_context_epub"
-    local DATA_DIR = "/tmp/dt_context_data"
+    local TEST_DIR = CONTEXT_ROOT .. "/epub"
+    local DATA_DIR = CONTEXT_ROOT .. "/data"
     os.execute("rm -rf " .. TEST_DIR .. " " .. DATA_DIR)
     os.execute("mkdir -p " .. TEST_DIR .. "/META-INF " .. TEST_DIR .. "/OEBPS")
     local function write(p, c)
@@ -92,7 +95,7 @@ do
     local result, err = Epub:translate_overlay({
         book_path = "/books/ctx.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "system",
-        progress_path = "/tmp/dt_ctx_prog.txt", output_dir = out_dir,
+        progress_path = CONTEXT_ROOT .. "/prog.txt", output_dir = out_dir,
         translate = function(text, context)
             single_calls = single_calls or {}
             single_calls[#single_calls + 1] = { text = text, context = context }
@@ -125,7 +128,7 @@ do
     local result2, err2 = Epub:translate_overlay({
         book_path = "/books/ctx.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = "system",
-        progress_path = "/tmp/dt_ctx_prog2.txt", output_dir = out_dir2,
+        progress_path = CONTEXT_ROOT .. "/prog2.txt", output_dir = out_dir2,
         translate = function(text, context)
             single_calls = single_calls or {}
             single_calls[#single_calls + 1] = { text = text, context = context }
@@ -150,7 +153,7 @@ do
         ["logger"] = { warn = function(...) warns[#warns + 1] = table.concat({ ... }, " ") end,
             err = function() end, info = function() end },
         ["gettext"] = function(s) return s end,
-        ["datastorage"] = { getDataDir = function() return "/tmp/dt_ctx_reader" end },
+        ["datastorage"] = { getDataDir = function() return CONTEXT_ROOT .. "/reader" end },
         ["util"] = { makePath = function() return true end,
             trim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end },
         ["ffi/util"] = { template = function(s) return s end },

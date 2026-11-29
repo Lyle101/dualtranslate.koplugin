@@ -42,7 +42,10 @@ function M.exec() return true end
 function M.close() end
 
 package.preload["lua-ljsqlite3/init"] = function() return M end
-package.preload["datastorage"] = function() return { getDataDir = function() return "/data" end } end
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local TMP = "/tmp/dt_cache_provider_test." .. TEST_SUFFIX
+package.preload["datastorage"] = function() return { getDataDir = function() return TMP .. "/data" end } end
 package.preload["logger"] = function()
     return { warn = function() end, err = function() end, info = function() end }
 end

@@ -1,3 +1,8 @@
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local TMP = "/tmp/dt_loadtest." .. TEST_SUFFIX
+os.execute('rm -rf "' .. TMP .. '"')
+os.execute('mkdir -p "' .. TMP .. '/data"')
 local settings = {}
 local function gettext(s) return s end
 local function template(fmt, ...)
@@ -11,7 +16,7 @@ local ui_shows = {}
 local stubs = {
     ["logger"] = { warn = function() end, err = function() end, info = function() end, dbg = function() end },
     ["gettext"] = gettext,
-    ["datastorage"] = { getDataDir = function() return "/tmp/dt_data" end },
+    ["datastorage"] = { getDataDir = function() return TMP .. "/data" end },
     ["util"] = { makePath = function() return true end, trim = function(s) return (s:gsub("^%s+", ""):gsub("%s+$", "")) end, removeFile = function() end },
     ["ffi/util"] = { template = template, md5 = function() return "x" end,
         sleep = function() end, usleep = function() end,
@@ -181,7 +186,7 @@ print("reopen progress restores the bar: true")
 -- The ticks are addressed by index because _runTranslation schedules them in a
 -- fixed order (0.1 s show, then 0.5 s polls); Trapper.wrap is stubbed to a
 -- no-op, so no worker ever runs.
-local SpanBook = "/tmp/dt_span.epub"
+local SpanBook = TMP .. "/span.epub"
 local ProgressbarDialog = require("ui/widget/progressbardialog")
 local real_new, real_save = ProgressbarDialog.new, dualtranslate.saveTranslationQueue
 ProgressbarDialog.new = function(_, opts)
@@ -275,7 +280,7 @@ do
         peekSchema = function() events[#events + 1] = "peek"; return "v2" end,
         initSchema = function() events[#events + 1] = "migrate"; return true end,
         close = function() end,
-        getDbPath = function() return "/tmp/dt_data/fake.sqlite3" end,
+        getDbPath = function() return TMP .. "/data/fake.sqlite3" end,
     }
     local real_cache = dualtranslate.cache
     local Cache = require("dualtranslate_cache")

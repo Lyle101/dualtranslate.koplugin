@@ -262,6 +262,8 @@ function Mcp.listJobs()
                 row.model_name = job_state.model_name
                 row.submitted = tonumber(job_state.submitted) or 0
                 row.updated_at = tonumber(job_state.updated_at) or 0
+                -- Present while a long import runs; absent otherwise.
+                row.progress = job_state.progress
                 jobs[#jobs + 1] = row
             end
         end
@@ -555,6 +557,7 @@ function Mcp.jobDetail(job_id, base)
         provider_id = job_state.provider_id,
         model_name = job_state.model_name,
         submitted = tonumber(job_state.submitted) or 0,
+        progress = job_state.progress,
         glossary_terms = terms,
         -- Empty and "still the default" both mean the user wrote nothing.
         style_guide_custom = type(guide) == "string" and guide ~= ""

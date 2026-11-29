@@ -4,9 +4,9 @@
 
 | 项 | 内容 |
 | --- | --- |
-| 文档版本 | 0.18（v3.4.0：父目录链接与 `.tmp` 硬化、PC 端 per-provider 缓冲、按语言默认术语表） |
-| 日期 | 2026-11-28 |
-| 适用代码 | DualTranslate `v3.4.0`（未发布；P0–P3 已合入；P4 的 CI、orphan 边界、性能基准、模板回收已落地；Q5 已发布并补跨书工具） |
+| 文档版本 | 0.19（v3.4.0：导入进度、术语表合并/候选提取、测试隔离） |
+| 日期 | 2026-11-29 |
+| 适用代码 | DualTranslate `v3.4.0`（2026-11-29 发布；P0–P3 已合入；P4 的 CI、orphan 边界、性能基准、模板回收已落地；Q5 已发布并补跨书工具） |
 | 目标版本 | `v3.4.0`：多服务 + 章节选择 + MCP 外部翻译（P3）+ 术语表；设备端收件箱已移除 |
 | 状态 | P0–P3 已实施（SSH 双 key + elicitation + 列表项 + 父项译文对齐 + 引擎失败降级；设备端收件箱已移除）；P4 已落地：GitHub Actions（Lua 套件 + MCP server 的 pytest）、reconcile 遇读不到 mtime 的 orphan 不再删除、`tools/bench.lua` 与 `docs/PERF.md`、CSS 模板磁盘回收；`Q5 术语表/风格指南` 已发布（每书每语言 `glossary.json` → `job.options` → `options.json` → `dtctl job-status` / `dt_get_job`），3.3.1 增加默认术语表、跨书复制与随书文件导入/导出；MCP 任务目录 7 天保留已实现；3.3.1 修复 `rmtree` 跟随符号链接、补 jobs 根与 dtctl 路径检查，手工分批导入按累计覆盖收口；§15.4 的 DB 迁移目标改为「100k 行 < 2 min」，升级前显示提示；512 MB 设备的关书 RSS 回落已 A/B（PERF §8.6：换书回落 15.5 MB、A/B 循环无增长）；3.4.0 起任务目录拒绝任何一级父目录链接，`.tmp` 原子写在 POSIX 上用 `O_NOFOLLOW`，PC 端未提交译文按 provider 分开保存，默认术语表按目标语言分开；`entries` ndjson 与按章 CSS 明确不做 |
 | 代码状态 | 全部有回归测试，CI 自 `4d60e58` 起每次 push 跑全套（31 个 `*_test.lua` 功能套件；`fulltest`/`loadtest`/`callcheck` 聚合器与可选的 `smoke_live` 不在其中；外加 MCP server 的 pytest） |
@@ -15,6 +15,7 @@
 
 | 版本 | 日期 | 变更 |
 | --- | --- | --- |
+| 0.19 | 2026-11-29 | v3.4.0 收尾：`dtctl import` 写 `status="importing"` 与 `progress={phase,done,total}`（按章节），`dt_job_status`/`dt_get_job`/`dt_list_jobs` 透出且读路径不等待 commit 锁；术语表载入/复制/导入支持合并（保留/来源覆盖）与从本书提取专有名词候选；`Glossary.saveDefault` 强制目标语言，旧共用默认只能显式 `saveLegacyDefault`；所有 Lua 套件的 `/tmp` 根加进程后缀 |
 | 0.18 | 2026-11-28 | v3.4.0：`Mcp.jobsRootIsLink` 逐级检查 `cache`、`cache/dualtranslate`、`mcp` 与 `jobs`（父目录链接不再被跟随），`readJson` / `writeJson` 也走同一判断（导出、读取与写入都不能被父目录链接改道，`writeJson` 在 `mkdir_p` 之前就拒绝）；`Tools.open_temp` 在 Linux/macOS/BSD 用 `O_CREAT|O_TRUNC|O_NOFOLLOW`，二次 ELOOP 直接失败，关闭 `.tmp` 的 TOCTOU，并在加载时用真实三参数调用自检（别人的两参数 `open` 声明会让 LuaJIT 保留首个原型，此时退回旧行为而不是让每次写入报错）；PC 端未提交译文改为每 provider 一份 `translations.<provider>.json`，旧 `translations.json` 按 `state.provider_id` 迁移，换模型保留各自进度；默认术语表改为 `glossary.default.<lang>.json`，当前语言没有自己的表时回退旧共用文件并标注「旧版共用默认」（存过该语言的默认后不再回退）；迁移提示补充「界面可能短暂无响应」，仍为前台一次性迁移 |
 | 0.17 | 2026-11-27 | v3.3.1：`Tools.rmtree` 改用 `symlinkattributes`（链接只删链接本身），任务目录根、job 目录与 dtctl 读取路径拒绝符号链接，原子写的 `.tmp` 打开前先移走同名链接；手工分批导入按任务自己的 `imported.txt`（按 provider 分组的 JSON，记录已提交 segment id）计算累计覆盖，`state.submitted` 写累计值；DB 迁移前 `Cache:peekSchema` 只读判断并显示「正在升级译文缓存…」提示，§15.4 目标改为 100k 行 < 2 min；术语表工具（默认/跨书复制/导出导入）；模板回收 deferred 时 60 s 补扫；`bench.lua --baseline` 自动生成 20% 判据表；补 recover_stash 双副本损坏用例 |
 | 0.16 | 2026-11-27 | v3.3.0：术语表/风格指南与模板回收发布；`options` 从 `meta.json` 拆到 `options.json`（列表不再逐条解码术语表，`job-status` / `LocalTransport` 先读它，再回退旧 job）；`Mcp.cleanupExpiredJobs` 在导入成功时删除 7 天前**已全部导入**的任务（跳过当前任务、部分导入与未完成任务）；术语表加固（`recover_stash` 只认普通文件、`unstash` 在 `mkdir` 失败时把内存字节停到 keep、损坏文件在编辑器里告警、目录冒充/不可读/恢复失败补测试）；任务详情与导出完成提示「术语 N 条 · 风格指南自定义」；`tools/bench.lua` 增加 `--migrate` / `--memory`，新增 `tools/probe_picker.lua`，PERF §8 收口 §15.4 剩余项（选择器打开 61.2 ms、真 83 章书 448 ms、三服务增量 7.5 MB、相对 v3.2.2 −0.2%～+2.1%，迁移 100k 行 91–104 s 未达标） |
@@ -1495,9 +1496,16 @@ session:abort()                -- 取消：删临时目录并置 aborted
   "model_name": null,
   "submitted": 0,
   "total": 240,
-  "updated_at": 1760000000
+  "updated_at": 1760000000,
+  "progress": null
 }
 ```
+
+`dtctl import` 期间临时写 `status="importing"` 与
+`progress={phase, done, total, started_at, updated_at}`：`phase` 依次是
+`prepare` → `import`（`done/total` 按章节）→ `entries` → `manifest` → `done`；
+导入结束或失败时清掉 `progress`，失败还会恢复导入前的 `status`。`state.json`
+仍是原子写，读方不需要 job 锁。
 
 `result.json`：
 
@@ -1645,13 +1653,18 @@ book_root = "/mnt/us/documents"
 **任务状态机与并发：**
 
 ```
-exported → confirmed → submitting → committed
-                ↘ failed（可重新 confirm/submit）
+exported → confirmed → submitting → importing → committed
+                ↘ failed（可重新 confirm/submit）      ↘ failed（恢复导入前状态）
 ```
 
-- `state.json` 每次转移都原子写（tmp + rename），并校验合法前驱；非法转移返回 `INVALID_STATE`。
-- 同一 job 的 `dt_submit_translations` / `dt_commit_job` 必须串行：Server 持本地 per-job 锁保护工作副本的读改写；设备端 `dtctl put` / `import` 持 `jobs/<id>/.lock`（mkdir 语义），避免上传与导入并发写。没有锁时两个 Agent 同时提交会互相覆盖 `result.partial.json`。
-- 已 `committed` 的 job 再提交返回 `ALREADY_COMMITTED`（幂等提示），不重复计数。
+- `state.json` 每次转移都原子写（tmp + rename）；当前实现以设备端写入的状态为准，不强制拒绝非法前驱（`INVALID_STATE` / `ALREADY_COMMITTED` 是预留语义，工具侧用 `importing` 与覆盖计数避免重复操作）。
+- `importing` 是 3.4.0 增加的可见状态：`dtctl import` 写库时按章节更新
+  `progress`，`dt_job_status` / `dt_get_job` / `dt_list_jobs` 原样透出。
+  Server 的 `job_status` 用原子快照读本地译文缓冲，不等待 commit 持有的
+  per-job 锁，所以长导入期间状态仍可查询；Agent 看到 `importing` 应等待，
+  不要重复 `dt_commit_job`。若进程在导入中死亡，`dtctl job-status` 会在
+  15 分钟没有进度写入后给 `progress.stale=true`，供 PC 提示用户重试。
+- 同一 job 的 `dt_submit_translations` / `dt_commit_job` 必须串行：Server 持本地 per-job 锁保护工作副本的读改写；设备端 `dtctl put` / `import` 都持 `jobs/<id>/.lock`（mkdir 语义），导入期间每次进度写入都会刷新锁 mtime，只有进程真的停了才会按 stale 回收（import 900 s，put 300 s）。没有锁时两个 Agent 同时提交会互相覆盖 `result.partial.json`；锁冲突返回 `DEVICE_BUSY`，PC 映射为 `import_in_progress` 而不是参数错误。import 失败时只有仍持有该锁的进程能恢复状态。
 
 #### 模型确认握手
 
@@ -1810,6 +1823,11 @@ dtctl touch-reload --book <path> [--op import|delete|display|refresh]  # 缺省 
 
 `put` 是双 key 模型下**唯一的文件上传通道**（只读 key 无写权限、写入 key 无 SFTP）：从 stdin 读内容，校验后原子写入 job 目录（持 per-job 锁）。`--name` 白名单外的文件名一律拒绝。`--inbox` 已在 3.2.1 移除（设备端不再有导入入口）。
 
+`import` 在写库前把 `state.json` 置为 `status="importing"` 并写入
+`progress`；`Store.importResult` 通过 `opts.on_progress` 按章节回调，
+`dtctl` 每秒最多落盘一次，`dtctl job-status` 原样返回。导入失败时恢复
+导入前的 `status` 并清空 `progress`。
+
 输出：stdout 只输出**单行 JSON** 结果；日志写 stderr；退出码 0/非 0。
 
 KOReader 的 `logger` 默认会写 stdout，`Cache`/`Epub` 的 `logger.warn` 会污染 JSON。`dtctl.lua` 在 require 业务模块前必须重定向：
@@ -1835,7 +1853,7 @@ logger.dbg, logger.info, logger.warn, logger.err = to_stderr("DBG"), to_stderr("
 **参数与路径校验（必须在 dtctl 内做，不能只靠 MCP Server）：**
 
 - `--job` / `--result` 必须位于 `mcp/jobs/<job_id>/` 下；`job_id` 匹配 `^[0-9A-Za-z_-]+$`；`realpath` 后仍在该目录内（防 `..` 与符号链接逃逸）。3.4.0 起 `Mcp.jobsRootIsLink` 逐级检查 `cache`、`cache/dualtranslate`、`mcp` 与 `jobs`：任何一级是链接都拒绝，避免只检查最后一级时父目录被替换。
-- `put` 的 `--name` 只允许 `state.json` / `result.partial.json` / `result.json`；stdin 内容必须是合法 JSON 且不超过 50MB；写入持 per-job 锁，临时文件 + rename。临时文件用 `O_CREAT|O_TRUNC|O_NOFOLLOW` 打开（Linux/macOS/BSD；无 FFI 时退回先删链接再打开），`.tmp` 被植入链接时不会再截断目标。
+- `put` 的 `--name` 只允许 `state.json` / `result.partial.json` / `result.json`；stdin 内容必须是合法 JSON 且不超过 50MB；写入持 per-job 锁，临时文件 + rename。临时文件用 `O_CREAT|O_TRUNC|O_NOFOLLOW` 打开（Linux/macOS/BSD；无 FFI 时退回先删链接再打开），`.tmp` 被植入链接时不会再截断目标。硬链接不在保护范围：Kindle 的 `/mnt/us` 是 FAT32/FUSE，没有硬链接；Android/Linux 的缓存目录在应用私有目录。
 - `job.book.device_path` 必须位于 `book_root` 下，且与 `--book`（若传）一致；拒绝空值或 `/`。
 - `--provider` 必须匹配 provider_id 文法；`--target` 必须在语言白名单内；`touch-reload --op` 必须在 `import|delete|display|refresh` 内。
 - 校验失败：stdout 输出 `{"ok":false,"code":"INVALID_ARGUMENT",...}`，退出码 2，不写任何文件。
@@ -1931,6 +1949,7 @@ end
 | SSH 连接失败 | MCP 返回可读错误；任务保留；Agent 可重试 |
 | 设备端 `dtctl` 不存在/无执行权限 | 返回 `HEADLESS_UNSUPPORTED` / `import_unavailable`（3.2.1 起无收件箱降级） |
 | SQLite busy | 重试 3 次；仍失败返回 `DEVICE_BUSY`，建议稍后 |
+| 设备 job 锁被另一个导入/上传持有 | `DEVICE_BUSY`；PC 返回 `import_in_progress`，提示先查 `dt_job_status` |
 | manifest/entries 写失败 | DB 已写；返回 `PARTIAL_IMPORT`；`Store.rebuildEntriesFromDb` 可恢复 |
 | 书已变化（size/mtime） | 拒绝导入；要求重新导出 job |
 | 结果 id 不存在 | 拒绝该条并报告；不阻断其他条目 |
@@ -2290,13 +2309,13 @@ v1.2.11 不认识 v3 DB/overlay。降级需要：
 | `chapter_complete_test.lua` | 0 候选章节计入 `chapters`；`complete` 可达 |
 | `overlay_revision_test.lua` | entries revision 与 manifest 不同步时 CSS 缓存必须失效 |
 | `template_gc_test.lua` | CSS 模板过期/总量上限/当前书/单轮上限/节流/符号链接边界/重复分隔符 |
-| `glossary_test.lua` | 术语解析（空行/重复/全角等号/超长/上限）、原子写、损坏容错、暂存/恢复、目录冒充、不可读时保留目录、恢复失败时字节落 keep、与 manifest/模板解耦；3.3.1：默认术语表、跨书列表（跳过链接/目录冒充）、导出/导入往返、keep 与 keep.1 双损坏按 mtime 取较新 |
+| `glossary_test.lua` | 术语解析（空行/重复/全角等号/超长/上限）、原子写、损坏容错、暂存/恢复、目录冒充、不可读时保留目录、恢复失败时字节落 keep、与 manifest/模板解耦；3.3.1：默认术语表、跨书列表（跳过链接/目录冒充）、导出/导入往返、keep 与 keep.1 双损坏按 mtime 取较新；3.4.0：合并（保留/来源覆盖）、风格指南采用规则、`saveDefault` 必须带语言、专有名词候选（句首普通词/小写混用过滤、已有术语排除） |
 | `lock_test.lua` | 并发持锁、stale 超时、`fn` 抛错后解锁 |
 
 ### 15.2 MCP Server 测试（Python）
 
 - `pytest` + `LocalTransport`（临时目录模拟设备）。
-- 覆盖：
+- 覆盖（3.4.0 增加导入进度与 commit 锁不阻塞状态读取）：
   - 列出/读取 job；
   - 分段读取；
   - 提交部分/全部译文；
@@ -2477,8 +2496,9 @@ SSH 直连、MCP elicitation、自动刷新作为第二阶段增强。这样即�
 > 术语表按目标语言分别保存为 `cache/dualtranslate/glossary.default.<lang>.json`（语言
 > 代码经过文件名净化），读取时缺当前语言文件会回退到旧版共用的
 > `glossary.default.json` 并在确认框标注「旧版共用默认」；损坏的当前语言文件不回退。
-> 默认表不属于任何书的缓存目录。
-> Q3 仍不做。
+> 默认表不属于任何书的缓存目录。载入默认/跨书复制/文件导入可合并（保留本书或
+> 来源覆盖）或整体替换，合并只改术语、保留本书自定义风格指南；「从本书提取专有
+> 名词」按导出用段落解析扫描，给出 `原文=` 候选供用户补译文。Q3 仍不做。
 
 1. 用户的 Kindle 是否已具备 SSH/USBNetwork？若没有，R2 先按「USB 收件箱 + 插件导入」交付。
 2. MCP 客户端是哪一个（Claude Desktop / Cursor / 其他）？需要确认是否支持 elicitation；不支持则走「工具返回提示，Agent 问用户」路径。

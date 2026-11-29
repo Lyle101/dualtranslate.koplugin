@@ -2,7 +2,9 @@
 -- directory, to Cache:clearForBook.
 --
 -- Run: luajit tests/clear_path_test.lua
-local DATA_DIR = "/tmp/dualtranslate_clear_path_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local DATA_DIR = "/tmp/dualtranslate_clear_path_test." .. TEST_SUFFIX
 os.execute("rm -rf " .. DATA_DIR .. " && mkdir -p " .. DATA_DIR)
 
 local stubs = {

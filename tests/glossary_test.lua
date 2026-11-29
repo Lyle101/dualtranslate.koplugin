@@ -20,7 +20,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local ROOT = "/tmp/dt_glossary_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_glossary_test." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 os.execute('mkdir -p "' .. ROOT .. '"')
 
@@ -399,12 +401,16 @@ do
     check("默认术语表在 books/ 之外",
         Glossary.defaultPath() == data_root .. "/cache/dualtranslate/glossary.default.json")
 
-    local default_saved, default_err = Glossary.saveDefault({
+    local no_lang, no_lang_err = Glossary.saveDefault({
+        terms = { { source = "X", target = "某" } } })
+    check("保存默认必须给目标语言", no_lang == nil and no_lang_err ~= nil,
+        tostring(no_lang_err))
+    local default_saved, default_err = Glossary.saveLegacyDefault({
         terms = { { source = "Darcy", target = "达西" },
             { source = "Lizzy", target = "莉齐" } },
         style_guide = "默认风格",
     })
-    check("保存默认术语表", default_saved ~= nil, tostring(default_err))
+    check("保存旧版共用默认", default_saved ~= nil, tostring(default_err))
     check("默认文件落盘", exists(Glossary.defaultPath()))
     local default_payload = Glossary.loadDefault()
     check("读回默认术语表", default_payload and #default_payload.terms == 2
@@ -592,10 +598,140 @@ do
     os.execute('ln -s "' .. outside .. '" "' .. default_tmp .. '"')
     if lfs.symlinkattributes(default_tmp, "mode") == "link" then
         write(outside, "original")
-        local saved = Glossary.saveDefault({ terms = { { source = "E", target = "戊" } } })
+        local saved = Glossary.saveLegacyDefault({ terms = { { source = "E", target = "戊" } } })
         check("默认术语表不跟随 .tmp 链接", saved ~= nil and read(outside) == "original")
         check("默认术语表正常写入", #Glossary.loadDefault().terms == 1)
     end
+end
+
+-- ============================================================
+print("== 13. 合并术语：保留 / 来源覆盖 ==")
+do
+    local dir = ROOT .. "/book_merge"
+    Glossary.save(dir, {
+        terms = { { source = "Darcy", target = "达西" },
+            { source = "Lizzy", target = "莉齐" } },
+        style_guide = "本书风格",
+    })
+    local payload = {
+        terms = { { source = "Darcy", target = "达西先生" },
+            { source = "Netherfield", target = "内瑟菲尔德" } },
+        style_guide = "来源风格",
+    }
+    local saved, stats = Glossary.merge(dir, payload, "keep")
+    check("合并保留成功", saved ~= nil and stats ~= nil)
+    check("保留本书同名译文", saved and saved.terms[1].target == "达西",
+        saved and saved.terms[1].target)
+    check("追加来源新术语", saved and #saved.terms == 3
+        and saved.terms[3].source == "Netherfield", saved and tostring(#saved.terms))
+    check("保留本书风格指南", saved and saved.style_guide == "本书风格",
+        saved and saved.style_guide)
+    check("保留模式统计", stats and stats.kept == 1 and stats.added == 1
+        and stats.overwritten == 0,
+        stats and string.format("%d/%d/%d", stats.kept, stats.added, stats.overwritten))
+
+    local saved2, stats2 = Glossary.merge(dir, payload, "overwrite")
+    check("来源覆盖同名译文", saved2 and saved2.terms[1].target == "达西先生",
+        saved2 and saved2.terms[1].target)
+    check("覆盖模式统计", stats2 and stats2.overwritten == 1
+        and stats2.added == 0 and stats2.kept == 1,
+        stats2 and string.format("%d/%d/%d", stats2.kept, stats2.added,
+            stats2.overwritten))
+
+    -- The file limit applies to the merged result, not just to one side.
+    local full_dir = ROOT .. "/book_merge_full"
+    local full_terms = {}
+    for index = 1, Glossary.MAX_TERMS - 1 do
+        full_terms[index] = { source = "S" .. index, target = "T" .. index }
+    end
+    Glossary.save(full_dir, { terms = full_terms })
+    local extra = {}
+    for index = 1, 10 do
+        extra[index] = { source = "New" .. index, target = "N" .. index }
+    end
+    local full_saved, full_stats = Glossary.merge(full_dir,
+        { terms = extra }, "keep")
+    check("合并不会超过总上限", full_saved and #full_saved.terms == Glossary.MAX_TERMS,
+        full_saved and tostring(#full_saved.terms))
+    check("合并统计溢出", full_stats and full_stats.added == 1
+        and full_stats.overflow == 9,
+        full_stats and string.format("added=%d overflow=%d",
+            full_stats.added, full_stats.overflow))
+
+    local huge = {}
+    for index = 1, Glossary.MAX_TERMS + 20 do
+        huge[index] = { source = "H" .. index, target = "V" .. index }
+    end
+    local huge_saved, huge_stats = Glossary.merge(ROOT .. "/book_merge_huge",
+        { terms = huge }, "keep")
+    check("来源自身超限也计入 overflow",
+        huge_saved and #huge_saved.terms == Glossary.MAX_TERMS
+        and huge_stats and huge_stats.overflow == 20,
+        huge_stats and string.format("terms=%d overflow=%d",
+            huge_saved and #huge_saved.terms or -1, huge_stats.overflow))
+
+    -- The book's style guide is only adopted while it is still the default.
+    local dir2 = ROOT .. "/book_merge_style"
+    Glossary.save(dir2, { terms = {}, style_guide = "" })
+    local saved3, stats3 = Glossary.merge(dir2, payload, "keep")
+    check("默认风格采用来源", saved3 and saved3.style_guide == "来源风格"
+        and stats3 and stats3.style_from_source == true,
+        saved3 and saved3.style_guide)
+end
+
+-- ============================================================
+print("== 14. 从正文提取专有名词候选 ==")
+do
+    local texts = {
+        "When Mr. Bennet walked through Netherfield, Darcy said nothing.",
+        "Darcy and Elizabeth Bennet left London. London was cold.",
+        "The chapter ended. Chapter two began with Elizabeth Bennet and Darcy.",
+        "FBI agents visited Meryton; Meryton was quiet. The FBI left.",
+    }
+    local list = Glossary.extractCandidates(texts)
+    local map = {}
+    for _, item in ipairs(list) do map[item.source] = item.count end
+    check("常见词不是候选", map["The"] == nil and map["Chapter"] == nil
+        and map["When"] == nil, table.concat({ tostring(map["The"]),
+            tostring(map["Chapter"]), tostring(map["When"]) }, ","))
+    check("人名被提取", (map["Darcy"] or 0) >= 2, tostring(map["Darcy"]))
+    check("多词姓名被提取", (map["Elizabeth Bennet"] or 0) >= 2,
+        tostring(map["Elizabeth Bennet"]))
+    check("地名被提取", (map["London"] or 0) >= 2, tostring(map["London"]))
+    check("缩写被提取", (map["FBI"] or 0) >= 2, tostring(map["FBI"]))
+    check("候选按次数降序", list[1] ~= nil and list[1].count
+        and (not list[2] or list[1].count >= list[2].count),
+        list[1] and list[1].source)
+
+    local filtered = Glossary.extractCandidates(texts,
+        { existing = { { source = "Darcy", target = "达西" } } })
+    local still_there = false
+    for _, item in ipairs(filtered) do
+        if item.source == "Darcy" then still_there = true end
+    end
+    check("已有术语不重复建议", not still_there)
+    check("空输入不报错", #Glossary.extractCandidates({}) == 0)
+
+    -- Curly quotes/punctuation are multi-byte: they must not glue themselves
+    -- to a name and produce invalid UTF-8.  Accented names are skipped whole
+    -- instead of leaking a half-name ("José" -> "Jos").
+    local curly = Glossary.extractCandidates({
+        "“Darcy” said. “Darcy” left. O’Brien stayed. O’Brien read.",
+        "José and Müller arrived; José and Müller left. Darcy—Elizabeth met.",
+        "Darcy—Elizabeth left again.",
+    })
+    local curly_map = {}
+    for _, item in ipairs(curly) do
+        curly_map[item.source] = true
+        check("候选是合法 UTF-8/ASCII", not item.source:find("[\128-\255]"),
+            item.source)
+    end
+    check("弯引号不粘进候选", curly_map["Darcy"] == true)
+    check("弯撇号归一为 ASCII", curly_map["O'Brien"] == true)
+    check("破折号不把两个名字连成一个",
+        curly_map["Darcy Elizabeth"] == nil and curly_map["Darcy"] == true)
+    check("带重音名字不被截半", curly_map["Jos"] == nil
+        and curly_map["Mül"] == nil and curly_map["ller"] == nil)
 end
 
 print(string.format("\n==== 术语表测试：%d 通过，%d 失败 ====", passed, failed))

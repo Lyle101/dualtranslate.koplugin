@@ -10,7 +10,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local DATA_DIR = "/tmp/dt_chapter_picker"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local DATA_DIR = "/tmp/dt_chapter_picker." .. TEST_SUFFIX
 
 -- Menu stub: Picker builds a plain options table and drives it with
 -- updateItems/onMenuSelect, so the fake only needs those two methods.
@@ -637,7 +639,7 @@ do
     Overlay.loadBookIndex = function() return manifest end
     local plugin = {
         getMode = function() return "microsoft_free" end,
-        getBookCacheDirectory = function() return "/tmp/picker-cache" end,
+        getBookCacheDirectory = function() return DATA_DIR .. "/picker-cache" end,
     }
     -- 设备端 manifest 里 display_name 存的是 provider id（真机实测），
     -- 长按文案必须换成菜单同源的引擎名。
@@ -679,7 +681,7 @@ do
     plugin.getMode = function() return "system" end
     check("没有该引擎的译文时不标记", Picker.coverage(plugin, "/books/a.epub") == nil)
     check("插件没有引擎接口时不标记",
-        Picker.coverage({ getBookCacheDirectory = function() return "/tmp/none" end },
+        Picker.coverage({ getBookCacheDirectory = function() return DATA_DIR .. "/none" end },
             "/books/a.epub") == nil)
     plugin.getMode = function() return "microsoft_free" end
     manifest = nil
@@ -761,7 +763,7 @@ do
     local flow_plugin = {
         currentBookPath = function() return "/books/picker.epub" end,
         getMode = function() return "microsoft_free" end,
-        getBookCacheDirectory = function() return "/tmp/picker-cache" end,
+        getBookCacheDirectory = function() return DATA_DIR .. "/picker-cache" end,
         getBookOutline = function()
             return { spine_count = 2, chapters = {
                 { index = 1, title = "One" }, { index = 2, title = "Two" } } }

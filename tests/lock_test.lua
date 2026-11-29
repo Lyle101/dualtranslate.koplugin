@@ -36,7 +36,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local ROOT = "/tmp/dt_lock_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_lock_test." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 os.execute('mkdir -p "' .. ROOT .. '"')
 
@@ -106,6 +108,21 @@ do
         { timeout = 0.15, interval = 0.02 })
     check("299s 的锁不算 stale", result2 == nil and err2 ~= nil)
     lfs.rmdir(dir .. "/.lock")
+
+    -- /mnt/us is world-writable: a regular file planted at .lock must not
+    -- make the wait loop spin without sleeping or timing out.
+    local file_dir = ROOT .. "/stale_file"
+    os.execute('mkdir -p "' .. file_dir .. '"')
+    local planted = assert(io.open(file_dir .. "/.lock", "wb"))
+    planted:write("not a directory")
+    planted:close()
+    lfs.touch(file_dir .. "/.lock", old, old)
+    local file_result = Lock.withBookLock(file_dir,
+        function() return "ok" end,
+        { timeout = 0.2, interval = 0.02 })
+    check("普通文件形式的 stale 锁可回收", file_result == "ok",
+        tostring(file_result))
+    os.remove(file_dir .. "/.lock")
 
     -- 可配置 stale 阈值：等待中锁变 stale 后获取
     os.execute('mkdir -p "' .. dir .. '/.lock"')

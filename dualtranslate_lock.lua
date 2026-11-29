@@ -68,17 +68,32 @@ function Lock.withBookLock(dir, fn, opts)
         if stale then
             -- TOCTOU guard: another process may have reclaimed the stale
             -- lock and created a fresh one since the stat above.  Re-check
-            -- immediately before the destructive rmdir so a fresh lock is
+            -- immediately before the destructive removal so a fresh lock is
             -- never deleted.
             local current = lfs.attributes(lockdir, "modification")
             stale = current and os.time() - current > stale_seconds
         end
         if stale then
-            lfs.rmdir(lockdir)
-            -- Re-check after rmdir too: if the lock directory exists again,
-            -- a competitor won the reclaim race.  Go back to the wait loop
-            -- instead of mkdir-ing over (or deleting) its lock.
-            if lfs.attributes(lockdir, "mode") == "directory" then
+            -- A stale lock is normally a directory, but /mnt/us is
+            -- world-writable: a regular file or link planted at .lock must
+            -- not turn this loop into a spin forever.  Remove whatever is
+            -- there; if removal fails, fall through to the deadline/sleep
+            -- path instead of retrying without sleeping.
+            local mode
+            if lfs.symlinkattributes then
+                mode = lfs.symlinkattributes(lockdir, "mode")
+            else
+                mode = lfs.attributes(lockdir, "mode")
+            end
+            if mode == "directory" then
+                lfs.rmdir(lockdir)
+            elseif mode then
+                pcall(os.remove, lockdir)
+            end
+            -- Re-check after removal: if the path exists again, a competitor
+            -- won the reclaim race (or removal failed).  Either way, wait
+            -- rather than deleting its fresh lock or spinning.
+            if lfs.attributes(lockdir, "mode") then
                 stale = false
             end
         end
@@ -89,7 +104,15 @@ function Lock.withBookLock(dir, fn, opts)
             wait(interval)
         end
     end
-    local result = pack(pcall(fn))
+    -- A whole-book import can hold the lock for minutes; without a heartbeat
+    -- another writer would reclaim it as stale mid-import.  Callers that take
+    -- no argument simply ignore it.
+    local function touch()
+        if lfs.attributes(lockdir, "mode") == "directory" then
+            pcall(lfs.touch, lockdir, os.time(), os.time())
+        end
+    end
+    local result = pack(pcall(fn, touch))
     lfs.rmdir(lockdir)
     if not result[1] then error(result[2], 0) end
     return unpack(result, 2, result.n)

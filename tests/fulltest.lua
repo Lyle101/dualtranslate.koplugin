@@ -2,6 +2,11 @@
 -- DualTranslate 全面功能测试套件
 -- 纯 Lua + stub 环境，覆盖各模块核心逻辑
 -- ============================================================
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local TMP = "/tmp/dt_fulltest." .. TEST_SUFFIX
+os.execute('rm -rf "' .. TMP .. '"')
+os.execute('mkdir -p "' .. TMP .. '"')
 local passed, failed = 0, 0
 local function check(name, cond, detail)
     if cond then
@@ -135,7 +140,7 @@ do
     end
     local Overlay = dofile("dualtranslate_overlay.lua")
     -- real file for Overlay.load to read
-    local f = io.open("/tmp/dualtranslate_overlay_test.json", "w")
+    local f = io.open(TMP .. "/overlay_test.json", "w")
     f:write('{"entries":[{"selector":"DocFragment[Source=\"chap.xhtml\"] > body > p:nth-of-type(1)","translation":"你好"}]}')
     f:close()
     -- cssFontFamily
@@ -147,7 +152,7 @@ do
     check("已引号保留", Overlay.cssFontFamily('"Source Han Sans"') == '"Source Han Sans"')
     check("sans-serif 通用", Overlay.cssFontFamily("sans-serif") == "sans-serif")
     -- buildCss 基本
-    local css = Overlay.buildCss("/tmp/dualtranslate_overlay_test.json", {
+    local css = Overlay.buildCss(TMP .. "/overlay_test.json", {
         translation_visible = true,
         translation_color = "#666666",
         translation_size = "1.0000em",
@@ -155,7 +160,7 @@ do
     })
     check("buildCss 含 ::after", css:find("::after") ~= nil)
     -- 父项列表的译文存成 "... > li::before"，规则必须原样保留伪元素。
-    local before_path = "/tmp/dualtranslate_overlay_before.json"
+    local before_path = TMP .. "/overlay_before.json"
     local before_file = io.open(before_path, "w")
     before_file:write('{"entries":[{"selector":"p[2]::before","translation":"上文"}]}')
     before_file:close()
@@ -165,7 +170,7 @@ do
     os.remove(before_path)
     -- 列表父项：CREngine 忽略生成盒子上的 margin，所以缩进靠"列表归零 +
     -- 子项补回"两条规则实现，数值取自条目里按书算出的缩进。
-    local indent_path = "/tmp/dualtranslate_overlay_indent.json"
+    local indent_path = TMP .. "/overlay_indent.json"
     local indent_file = io.open(indent_path, "w")
     indent_file:write('{"entries":[{"selector":"DocFragment > body > ul:nth-of-type(1)::before",'
         .. '"translation":"父项译文","list_indent":"2.4em"}]}')
@@ -179,7 +184,7 @@ do
         indent_css:find("margin:0 0 0 ", 1, true) == nil, indent_css:sub(1, 240))
     os.remove(indent_path)
     -- 旧条目没有 list_indent：回落到固定 1.5em
-    local legacy_path = "/tmp/dualtranslate_overlay_legacy_list.json"
+    local legacy_path = TMP .. "/overlay_legacy_list.json"
     local legacy_file = io.open(legacy_path, "w")
     legacy_file:write('{"entries":[{"selector":"DocFragment > body > ul:nth-of-type(1)::before",'
         .. '"translation":"父项译文"}]}')
@@ -192,18 +197,18 @@ do
     check("buildCss 含字体族", css:find("font-family:serif!important", 1, true) ~= nil)
     check("buildCss 含颜色", css:find("color:#666666!important") ~= nil)
     -- 隐藏时不生成规则
-    local css_hidden = Overlay.buildCss("/tmp/dualtranslate_overlay_test.json", { translation_visible = false })
+    local css_hidden = Overlay.buildCss(TMP .. "/overlay_test.json", { translation_visible = false })
     check("隐藏时无 ::after 规则", css_hidden:find("::after") == nil)
     -- css_string 转义
-    local tricky = Overlay.buildCss("/tmp/dualtranslate_overlay_test.json", { translation_visible = true })
+    local tricky = Overlay.buildCss(TMP .. "/overlay_test.json", { translation_visible = true })
     check("正常生成", type(tricky) == "string" and #tricky > 0)
     -- buildCss mtime 缓存：同 mtime 命中，选项/内容变化重建
-    local css_c1 = Overlay.buildCss("/tmp/dualtranslate_overlay_test.json", {
+    local css_c1 = Overlay.buildCss(TMP .. "/overlay_test.json", {
         translation_visible = true, translation_color = "#666666" })
-    local css_c2 = Overlay.buildCss("/tmp/dualtranslate_overlay_test.json", {
+    local css_c2 = Overlay.buildCss(TMP .. "/overlay_test.json", {
         translation_visible = true, translation_color = "#666666" })
     check("buildCss 缓存命中", css_c1 == css_c2)
-    local css_c3 = Overlay.buildCss("/tmp/dualtranslate_overlay_test.json", {
+    local css_c3 = Overlay.buildCss(TMP .. "/overlay_test.json", {
         translation_visible = true, translation_color = "#333333" })
     check("buildCss 选项变化重建", css_c3 ~= css_c1 and css_c3:find("#333333", 1, true) ~= nil)
 end
@@ -251,7 +256,7 @@ print("== 5. State 队列 ==")
 do
     local queue_file_content
     local removed_files = {}
-    package.preload["datastorage"] = function() return { getDataDir = function() return "/data" end } end
+    package.preload["datastorage"] = function() return { getDataDir = function() return TMP .. "/data" end } end
     package.preload["libs/libkoreader-lfs"] = function()
         return { attributes = function(p, m)
             if m == "mode" then

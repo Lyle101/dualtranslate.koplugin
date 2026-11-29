@@ -74,6 +74,7 @@ def test_local_rpc_mirrors_device_commands(tmp_path: Path) -> None:
     status = transport.rpc(["job-status", "--job", remote_job])
     assert status["total"] == 1 and status["segment_ids"] == ["s000001"]
     assert status["target_lang"] == "zh-Hans"
+    assert status["progress"] is None and status["updated_at"] == 0
     # Same options shape as the device dtctl (17 Q5).
     assert status["options"] == {
         "glossary": [], "style_guide": "",
@@ -90,6 +91,35 @@ def test_local_rpc_mirrors_device_commands(tmp_path: Path) -> None:
     assert cat["exists"] is True and "exported" in cat["content"]
     missing = transport.rpc(["cat", "--job", remote_job, "--name", "result.json"])
     assert missing["exists"] is False
+
+
+def test_local_job_status_reports_import_progress(tmp_path: Path) -> None:
+    device = tmp_path / "device"
+    remote_job = _write_job(device)
+    state_path = device / "cache/dualtranslate/mcp/jobs/2026_2/state.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema": "dualtranslate.state.v1",
+                "status": "importing",
+                "submitted": 1,
+                "updated_at": 1760000000,
+                "progress": {"phase": "import", "done": 2, "total": 7},
+            }
+        ),
+        encoding="utf-8",
+    )
+    transport = LocalTransport(KO_ROOT, str(device))
+    status = transport.rpc(["job-status", "--job", remote_job])
+    assert status["status"] == "importing"
+    # The fixture is old, so both transports expose the stale marker without
+    # touching the file.
+    assert status["progress"] == {
+        "phase": "import", "done": 2, "total": 7, "stale": True,
+    }
+    jobs = transport.rpc(["list-jobs"])["jobs"]
+    assert jobs[0]["progress"]["done"] == 2
+    assert jobs[0]["progress"]["stale"] is True
 
 
 def test_local_job_status_prefers_meta_options(tmp_path: Path) -> None:

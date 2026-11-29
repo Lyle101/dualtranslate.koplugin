@@ -145,7 +145,13 @@ def build_server(config: Config | None = None, transport: Any = None):
 
     @mcp.tool()
     def dt_job_status(job_id: str) -> dict:
-        """查询任务状态与已提交段落数。"""
+        """查询任务状态与已提交段落数。
+
+        导入较慢时 status=importing，progress={phase,done,total} 显示设备端
+        已写到第几章；此时不要重复调用 dt_commit_job，等 status 变成
+        committed（或导入失败）再继续。progress.stale=true 表示超过 15 分钟
+        没有新的进度写入（导入进程可能已死），可以向用户确认后重试。
+        """
         return _guarded(lambda: service.job_status(job_id))
 
     @mcp.tool()
@@ -156,7 +162,8 @@ def build_server(config: Config | None = None, transport: Any = None):
 
         未确认模型时返回 needs_model_confirmation —— 此时调用 dt_confirm_model
         （它会用 elicitation 直接问用户）；还有段落未提交时返回 incomplete_job
-        （除非 allow_partial=true）。
+        （除非 allow_partial=true）。整书导入可能需要数分钟；同一任务进行中
+        可用 dt_job_status 查看 progress，不要重复发起提交。
         """
         return _guarded(lambda: service.commit(job_id, set_display, allow_partial))
 

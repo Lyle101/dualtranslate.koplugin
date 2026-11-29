@@ -436,8 +436,265 @@ function Glossary.loadDefault(target_lang)
     return payload, err, code
 end
 
+-- A default glossary always belongs to a target language.  Writing the old
+-- shared path from production code would silently feed Chinese terms to a
+-- Japanese book; the legacy writer below is explicit and only for upgrades
+-- and tests that simulate a pre-3.4 installation.
 function Glossary.saveDefault(data, target_lang)
+    if type(target_lang) ~= "string" or target_lang == "" then
+        return nil, "缺少目标语言"
+    end
     return saveEncoded(Glossary.defaultPath(target_lang), data)
+end
+
+function Glossary.saveLegacyDefault(data)
+    return saveEncoded(Glossary.defaultPath(), data)
+end
+
+-- Merge incoming terms into the current list instead of replacing the file.
+-- mode "keep" keeps the target already in this book; "overwrite" lets the
+-- source win.  Current order is preserved and new terms are appended in source
+-- order, so the editor does not jump after a merge.
+function Glossary.mergeTerms(current, incoming, mode)
+    local terms, stats = normalize_terms(current)
+    local additions, incoming_stats = normalize_terms(incoming)
+    local index = {}
+    for _, term in ipairs(terms) do index[term.source] = term end
+    local added, overwritten, kept, overflow = 0, 0, 0, 0
+    for _, term in ipairs(additions) do
+        local existing = index[term.source]
+        if not existing then
+            if #terms >= Glossary.MAX_TERMS then
+                -- The file can only hold MAX_TERMS; silently letting Save
+                -- truncate would make the UI report terms that never land.
+                overflow = overflow + 1
+            else
+                terms[#terms + 1] = { source = term.source, target = term.target }
+                index[term.source] = terms[#terms]
+                added = added + 1
+            end
+        elseif mode == "overwrite" then
+            if existing.target ~= term.target then
+                existing.target = term.target
+                overwritten = overwritten + 1
+            else
+                kept = kept + 1
+            end
+        else
+            kept = kept + 1
+        end
+    end
+    stats.added = added
+    stats.overwritten = overwritten
+    stats.kept = kept
+    stats.overflow = (stats.overflow or 0)
+        + (incoming_stats and incoming_stats.overflow or 0) + overflow
+    return terms, stats
+end
+
+-- Merge a payload (default glossary, another book, or an exported file) into
+-- a book directory.  Terms merge; the style guide belongs to the target book,
+-- so it is only adopted while that book still has the default one.
+function Glossary.merge(dir, payload, mode)
+    if type(dir) ~= "string" or dir == "" then
+        return nil, nil, "缺少书目录"
+    end
+    if type(payload) ~= "table" then return nil, nil, "术语表为空" end
+    local current = Glossary.load(dir)
+    local terms, stats = Glossary.mergeTerms(current.terms, payload.terms, mode)
+    local style = current.style_guide
+    local source_style = type(payload.style_guide) == "string"
+        and trim(payload.style_guide) or ""
+    local style_from_source = false
+    if style == Glossary.DEFAULT_STYLE_GUIDE
+        and source_style ~= "" and source_style ~= Glossary.DEFAULT_STYLE_GUIDE then
+        style = source_style
+        style_from_source = true
+    end
+    local saved, err = Glossary.save(dir, { terms = terms, style_guide = style })
+    if not saved then return nil, nil, err end
+    stats.style_from_source = style_from_source
+    return saved, stats
+end
+
+-- ---------------------------------------------------------------------------
+-- Proper-noun candidates for the current book (17 Q5 follow-up).
+--
+-- This is a suggestion list, not a glossary: the editor opens with one
+-- "Name=" line per candidate and the user fills the translations.  The
+-- heuristic is deliberately ASCII-only -- guessing Chinese/Japanese names
+-- without a segmenter produces noise, and half an accented name ("José" ->
+-- "Jos") is worse than no suggestion -- and keeps words that are capitalised
+-- everywhere they occur ("Darcy"), multi-word names, and acronyms.  A word
+-- that also appears lowercase ("Will", "Chapter") is punctuation noise or an
+-- ordinary word and is dropped.
+-- ---------------------------------------------------------------------------
+
+Glossary.CANDIDATE_MAX = 80
+Glossary.CANDIDATE_MIN_COUNT = 2
+Glossary.CANDIDATE_MAX_WORDS = 3
+Glossary.CANDIDATE_MAX_BYTES = 60
+
+-- Sentence starters, articles, pronouns, titles and chapter furniture.  A
+-- title is stripped from a name ("Mr. Bennet" -> "Bennet"): the glossary is
+-- consumed by a translator, and the term itself is the surname, not the
+-- honorific.
+local CANDIDATE_STOPWORDS = {}
+for _, word in ipairs({
+    "the", "a", "an", "and", "but", "or", "nor", "for", "so", "yet",
+    "of", "in", "on", "at", "by", "to", "from", "with", "as", "into",
+    "is", "are", "was", "were", "be", "been", "being", "am",
+    "it", "its", "he", "she", "they", "them", "his", "her", "their",
+    "we", "our", "you", "your", "i", "my", "me", "us",
+    "this", "that", "these", "those", "there", "here", "who", "whom",
+    "whose", "which", "what", "when", "where", "while", "after", "before",
+    "if", "then", "than", "because", "although", "though", "however",
+    "chapter", "part", "book", "volume", "section",
+    "mr", "mrs", "ms", "dr", "st", "miss", "sir", "madam", "lord", "lady",
+    "one", "two", "three", "first", "second", "third",
+    "no", "not", "yes", "all", "some", "any", "every", "each",
+    "other", "another", "such", "will", "would", "can", "could",
+    "shall", "should", "may", "might", "must", "have", "has", "had",
+    "do", "does", "did", "said", "say", "says",
+}) do CANDIDATE_STOPWORDS[word] = true end
+
+-- Curly punctuation is multi-byte; Lua patterns are byte-based, so leaving
+-- U+2019 inside a character class splits it into three matchable bytes and
+-- lets a quote glue itself to a name.  Normalize the punctuation a book is
+-- likely to use before tokenizing.
+local function normalize_candidate_text(text)
+    return tostring(text or "")
+        :gsub("\226\128\153", "'")  -- ’
+        :gsub("\226\128\152", "'")  -- ‘
+        :gsub("\226\128\156", '"')  -- “
+        :gsub("\226\128\157", '"')  -- ”
+        :gsub("\226\128\147", ", ")  -- – (a dash between names is a separator)
+        :gsub("\226\128\148", ", ")  -- —
+        :gsub("\226\128\166", " ")  -- …
+        :gsub("\194\160", " ")      -- no-break space
+        -- Full-width punctuation after an English name would otherwise join
+        -- the token as UTF-8 bytes and make the whole name disappear.
+        :gsub("\239\188\140", ", ")  -- ，
+        :gsub("\227\128\130", ". ")  -- 。
+        :gsub("\227\128\129", ", ")  -- 、
+        :gsub("\239\188\129", "! ")  -- ！
+        :gsub("\239\188\159", "? ")  -- ？
+        :gsub("\239\188\155", "; ")  -- ；
+        :gsub("\239\188\154", ": ")  -- ：
+end
+
+-- A candidate is an ASCII capitalised token, minus a possessive "'s" and a
+-- trailing hyphen ("COVID-19" -> "COVID").  Tokens containing UTF-8 bytes are
+-- skipped entirely: "José" must not become the false candidate "Jos", and a
+-- Chinese/Japanese token is not a Latin name.  Skipping is deliberate; a
+-- wrong half-name is worse than no suggestion.
+local function candidate_token(word)
+    if #word < 2 or word:find("[\128-\255]") then return nil end
+    if not word:find("^%u") then return nil end
+    local clean = word:gsub("'s$", ""):gsub("%-%d+$", ""):gsub("['%-]+$", "")
+    if #clean < 2 then return nil end
+    return clean
+end
+
+-- texts: an array of paragraphs (or one string).  opts.existing is the
+-- current term list, used to avoid re-suggesting what the user already has.
+-- Returns { { source = "...", count = N }, ... }, most frequent first.
+function Glossary.extractCandidates(texts, opts)
+    opts = opts or {}
+    if type(texts) == "string" then texts = { texts } end
+    if type(texts) ~= "table" then return {} end
+    local existing = {}
+    for _, term in ipairs(type(opts.existing) == "table" and opts.existing or {}) do
+        if type(term) == "string" then
+            existing[term] = true
+        elseif type(term) == "table" and type(term.source) == "string" then
+            existing[term.source] = true
+        end
+    end
+    -- Only words that appear lower-case somewhere ("the", "chapter") prove a
+    -- capitalised form is also an ordinary word.  Counting every occurrence
+    -- would count the proper noun itself and filter it out.
+    local plain_counts = {}
+    for _, text in ipairs(texts) do
+        local normalized = normalize_candidate_text(text)
+        for word in normalized:gmatch(
+            "([%a\128-\255][%a\128-\255'-]*)[^%a\128-\255'-]*") do
+            if not word:find("^%u") then
+                local lower = word:lower()
+                plain_counts[lower] = (plain_counts[lower] or 0) + 1
+            end
+        end
+    end
+    local counts = {}
+    local function bump(source)
+        if source == "" or #source > Glossary.CANDIDATE_MAX_BYTES then return end
+        local entry = counts[source]
+        if entry then
+            entry.count = entry.count + 1
+        else
+            counts[source] = { source = source, count = 1 }
+        end
+    end
+    for _, text in ipairs(texts) do
+        local run = {}
+        local function flush()
+            local first, last = 1, #run
+            while first <= last and CANDIDATE_STOPWORDS[run[first].lower] do
+                first = first + 1
+            end
+            while last >= first and CANDIDATE_STOPWORDS[run[last].lower] do
+                last = last - 1
+            end
+            if first <= last then
+                local words = {}
+                for position = first, last do
+                    words[#words + 1] = run[position].source
+                end
+                if #words >= 2 then bump(table.concat(words, " ")) end
+                for _, word in ipairs(words) do
+                    -- A word that also appears lower-case is an ordinary word
+                    -- capitalised by the sentence, not a proper noun.
+                    if (plain_counts[word:lower()] or 0) == 0 then
+                        bump(word)
+                    end
+                end
+            end
+            run = {}
+        end
+        -- The gap after a word is part of the token stream: "London. London"
+        -- is two sentences, not a two-word name, while "Elizabeth Bennet"
+        -- (only a space) stays one name.
+        local normalized = normalize_candidate_text(text)
+        for word, gap in normalized:gmatch(
+            "([%a\128-\255][%a\128-\255'-]*)([^%a\128-\255'-]*)") do
+            local source = candidate_token(word)
+            local lower = word:lower()
+            if source and not CANDIDATE_STOPWORDS[lower] then
+                run[#run + 1] = { source = source, lower = lower }
+                if #run >= Glossary.CANDIDATE_MAX_WORDS then flush() end
+            elseif #run > 0 then
+                flush()
+            end
+            if gap:find("[^%s]") then flush() end
+        end
+        if #run > 0 then flush() end
+    end
+    local list = {}
+    for _, entry in pairs(counts) do
+        if entry.count >= Glossary.CANDIDATE_MIN_COUNT
+            and not existing[entry.source] then
+            list[#list + 1] = entry
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        if #a.source ~= #b.source then return #a.source > #b.source end
+        return a.source < b.source
+    end)
+    while #list > Glossary.CANDIDATE_MAX do
+        list[#list] = nil
+    end
+    return list
 end
 
 -- Books that carry a glossary, newest first, excluding exclude_dir (the book

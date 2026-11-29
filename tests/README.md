@@ -1,6 +1,6 @@
 # DualTranslate 测试套件
 
-纯 Lua + stub 环境，无需 KOReader。在 kotranslate_xplatform/ 目录下运行：
+纯 Lua + stub 环境，无需 KOReader。在 dualtranslate.koplugin/ 目录下运行：
 
     lua tests/loadtest.lua      # 加载 + init + 设置读写 + 菜单构建 + 全项渲染
     lua tests/fulltest.lua      # 文本切分 / Overlay CSS / Tools hash / Languages / 队列 / Providers
@@ -51,19 +51,24 @@ reader 进程，macOS 的 SDL 版连 `socketutil → device` 都过不去（`SDL
 所以这个脚本实际只能在设备上跑（macOS 上会以 FAIL 退出 1，这是预期）。
 
 注意：
-- 测试读写 /tmp 下临时目录（/tmp/dt_data、/tmp/dt_state_test、/tmp/dualtranslate_epub_test 等）。
+- 测试读写 /tmp 下临时目录（/tmp/dt_cache_test.*、/tmp/dt_state_test.*、
+  /tmp/dt_epub_test.* 等）。每个套件的根目录带进程号后缀（`tests/lib/test_env.lua`），
+  并行跑同一个套件不会互相清空 fixture；需要显式共享一棵树时设 `DT_TEST_SUFFIX=...`。
 - 用真实 KO_ROOT 的套件会在仓库根留下八个空目录（cache/ clipboard/ data/ ota/ plugins/
   screenshots/ settings/ styletweaks/）：KOReader 的 `datastorage` 一被 require 就执行
   `initDataDir()`，而测试里没有把数据目录指到别处的 reader 设置，解析出来就是 "."。
   它们已收进 `.gitignore`（不进 `git status`）；想跑完连目录都不留，先在 shell 里
-  `export KO_HOME=/tmp/dt_kohome`（datastorage 优先读这个变量）。
+  `export KO_HOME=/tmp/dt_kohome.${DT_TEST_SUFFIX:-$$}`（datastorage 优先读这个变量；
+  套件根目录同样带后缀）。
 - migration_test.lua / store_delete_test.lua / p1c_switch_test.lua 用真实 SQLite；lock_test.lua /
   overlay_v3_test.lua / overlay_revision_test.lua / template_gc_test.lua / glossary_test.lua /
   outline_test.lua 用真实 lfs + json；open_temp_arity_test.lua 用真实 lfs + ffi。
   均依赖 KOReader 自带库（默认 /Applications/KOReader.app/Contents/koreader，可用 KO_ROOT 覆盖），
-  需用 luajit 运行，缺失时打印 SKIP 并退出 0。设备上要同时设 `KO_ROOT` 与 `LUA_CPATH`
-  （`KO_ROOT=/mnt/us/koreader LUA_CPATH="/mnt/us/koreader/common/?.so;/mnt/us/koreader/libs/?.so;;"`），
-  否则 `json` 依赖的 `lpeg.so` 找不到，套件会直接 SKIP（看起来像通过）；
+  需用 luajit 运行，缺失时打印 SKIP 并退出 0。桌面与设备都要同时设 `KO_ROOT` 与
+  `LUA_CPATH`（设备示例：`KO_ROOT=/mnt/us/koreader LUA_CPATH="/mnt/us/koreader/common/?.so;/mnt/us/koreader/libs/?.so;;"`；
+  macOS 示例：`KO_ROOT=/Applications/KOReader.app/Contents/koreader LUA_CPATH="$KO_ROOT/common/?.so;$KO_ROOT/libs/?.so;;"`）。
+  Linux 还需要 `LD_LIBRARY_PATH="$KO_ROOT/libs"`（lua-ljsqlite3 找 libsqlite3）。否则
+  `json` 依赖的 `lpeg.so` 或 SQLite 库找不到，套件会直接 SKIP（看起来像通过）；
   checkpoint 冲突用例要等 busy_timeout 重试，migration_test 整体约 20 秒。
 - bench_test.lua 还会用 KO_ROOT 下的 luajit 启动 `tools/bench.lua` 子进程，检查
   `--work/--only/.dtbench/--overlay` 的 CLI 边界；它依赖 POSIX shell（`sh`/`rm` 可用），

@@ -26,7 +26,10 @@ function M.prepare(db, sql) local s = { sql = sql } setmetatable(s, stmt_mt) cal
 function M.exec(db, sql) return true end
 function M.close(db) db.closed = true end
 package.preload["lua-ljsqlite3/init"] = function() return M end
-package.preload["datastorage"] = function() return { getDataDir = function() return "/data" end } end
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local TMP = "/tmp/dt_cache_test." .. TEST_SUFFIX
+package.preload["datastorage"] = function() return { getDataDir = function() return TMP .. "/data" end } end
 package.preload["logger"] = function() return { warn = function() end, err = function() end, info = function() end } end
 local script_dir = (arg and arg[0] or ""):match("^(.*)/") or "."
 local Cache = dofile(script_dir .. "/../dualtranslate_cache.lua")

@@ -295,12 +295,48 @@ class JobService:
     def _delete_partial(self, job_id: str, provider_id: str) -> None:
         self._partial_path(job_id, provider_id).unlink(missing_ok=True)
 
+    def _load_partial_readonly(
+        self, job_id: str, provider_id: str | None = None
+    ) -> dict[str, str]:
+        """Snapshot the buffer without waiting for a long commit.
+
+        Buffers are replaced atomically, so a reader sees a complete file
+        without the per-job lock.  dt_commit_job holds that lock across the
+        device import (minutes); a status call must still answer.  Legacy
+        adoption is attempted only when the lock is free, so an upgrade does
+        not turn a read into a blocking write.
+        """
+        provider_id = provider_id or self._current_provider(job_id)
+        path = self._partial_path(job_id, provider_id)
+        data = self._read_partial_file(path)
+        # A pre-3.4 translations.json may still hold rows that belong to this
+        # provider; adopt it even when the provider file already exists (the
+        # provider file wins conflicts).
+        if not self._legacy_partial_path(job_id).exists():
+            return data
+        lock = self._job_lock(job_id)
+        if not lock.acquire(blocking=False):
+            return data
+        try:
+            self._adopt_legacy_partial(job_id, provider_id)
+        except OSError:
+            return data
+        finally:
+            lock.release()
+        return self._read_partial_file(path)
+
     def list_jobs(self) -> list[dict]:
         try:
             reply = self._rpc(["list-jobs"])
         except TransportError as error:
             return [{"error": str(error)}]
-        return reply.get("jobs", [])
+        jobs = reply.get("jobs", [])
+        # A device running an older dtctl has no progress key; keep the shape
+        # identical to job_status/get_job for tool consumers.
+        for job in jobs:
+            if isinstance(job, dict):
+                job.setdefault("progress", None)
+        return jobs
 
     def get_job(self, job_id: str) -> dict:
         status = self.status(job_id)
@@ -326,10 +362,13 @@ class JobService:
             "provider_id": provider_id,
             "model_name": model_name,
             # Snapshot the same provider even if a concurrent confirm_model
-            # lands between the read above and this call.
+            # lands between the read above and this call.  This read does not
+            # wait for a running commit.
             "submitted": len(
-                self._load_partial(job_id, provider_id or PENDING_PROVIDER)
+                self._load_partial_readonly(job_id, provider_id or PENDING_PROVIDER)
             ),
+            "progress": status.get("progress"),
+            "updated_at": int(status.get("updated_at") or 0),
             # 17 Q5: always present (empty for jobs exported before it), so a
             # tool consumer can read options.glossary without a nil guard.
             "options": {
@@ -362,6 +401,13 @@ class JobService:
             return "uploaded"
         except HeadlessUnavailable:
             return "unavailable"
+        except TransportError as error:
+            # Another writer holds the job lock (a second PC, or an import
+            # still running after the first ssh client timed out).  This is
+            # retryable, not a malformed request.
+            if "DEVICE_BUSY" in str(error):
+                return "busy"
+            raise
 
     def _upload_state(self, job_id: str, state: dict) -> None:
         self._upload(job_id, "state.json", state)
@@ -482,7 +528,7 @@ class JobService:
         provider_id = state.get("provider_id") or status.get("provider_id")
         model_name = state.get("model_name") or status.get("model_name")
         submitted = len(
-            self._load_partial(job_id, provider_id or PENDING_PROVIDER)
+            self._load_partial_readonly(job_id, provider_id or PENDING_PROVIDER)
         )
         total = int(status.get("total", 0))
         return {
@@ -493,6 +539,10 @@ class JobService:
             "submitted": submitted,
             "total": total,
             "remaining": max(0, total - submitted),
+            # phase/done/total while dt_commit_job is importing; nil otherwise.
+            # A poll that sees status=importing should wait, not commit again.
+            "progress": status.get("progress"),
+            "updated_at": int(status.get("updated_at") or 0),
         }
 
     @_per_job_lock
@@ -531,6 +581,16 @@ class JobService:
 
         upload = self._upload(job_id, "result.json", result)
         if upload != "uploaded":
+            if upload == "busy":
+                return {
+                    "ok": False,
+                    "status": "import_in_progress",
+                    "job_id": job_id,
+                    "message": (
+                        "another writer holds this job's device lock; "
+                        "call dt_job_status and retry after it finishes"
+                    ),
+                }
             # There is no device-side inbox any more: a job is only committed
             # through dtctl over SSH.  Saying so beats parking the file where
             # nothing will ever read it.
@@ -552,6 +612,13 @@ class JobService:
         try:
             reply = self._rpc(argv)
         except TransportError as error:
+            if "DEVICE_BUSY" in str(error):
+                return {
+                    "ok": False,
+                    "status": "import_in_progress",
+                    "job_id": job_id,
+                    "message": str(error),
+                }
             return {"ok": False, "status": "import_failed", "message": str(error)}
 
         imported = reply.get("imported", {})

@@ -1,10 +1,12 @@
 -- Queue sub-menu behavior: active row reopens the progress dialog, queued/
 -- failed rows carry a native cancel sub-item. No popup window is created.
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
 local settings = {}
 local calls = {}
 local _ = function(s) return s end
 package.preload["logger"] = function() return { warn = function() end, err = function() end, info = function() end } end
-package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp/dt_queue" end } end
+package.preload["datastorage"] = function() return { getDataDir = function() return "/tmp/dt_queue." .. TEST_SUFFIX end } end
 package.preload["libs/libkoreader-lfs"] = function()
     return { attributes = function() return nil end, mkdir = function() return true end,
         rmdir = function() return true end, remove = function() return true end, dir = function() end }

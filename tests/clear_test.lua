@@ -1,5 +1,7 @@
 -- 复现：整书翻译完成(overlay complete) -> 清除译文 -> 再点翻译本书
-local REPRO = "/tmp/dt_repro_clear"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local REPRO = "/tmp/dt_repro_clear." .. TEST_SUFFIX
 os.execute("rm -rf " .. REPRO)
 local settings = {}
 local notified = {}

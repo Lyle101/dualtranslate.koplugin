@@ -2,8 +2,10 @@
 -- overlay without a provider field must still be reusable once.
 --
 -- Run: luajit tests/overlay_provider_test.lua
-local TEST_DIR = "/tmp/dualtranslate_overlay_provider_test"
-local DATA_DIR = "/tmp/dualtranslate_overlay_provider_data"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local TEST_DIR = "/tmp/dualtranslate_overlay_provider_test." .. TEST_SUFFIX
+local DATA_DIR = "/tmp/dualtranslate_overlay_provider_data." .. TEST_SUFFIX
 os.execute("rm -rf " .. TEST_DIR .. " " .. DATA_DIR)
 os.execute("mkdir -p " .. TEST_DIR .. "/META-INF " .. TEST_DIR .. "/OEBPS")
 
@@ -98,7 +100,7 @@ local function run(provider, previous)
     local result, err = Epub:translate_overlay({
         book_path = "/books/test.epub", mode = "all", fragment = "1",
         source_lang = "auto", target_lang = "zh-Hans", provider = provider,
-        progress_path = "/tmp/dt_overlay_provider_progress.txt",
+        progress_path = TEST_DIR .. ".progress.txt",
         output_dir = output_dir,
         translate = function(text) return "single:" .. text end,
         translate_batch = function(texts)
@@ -148,7 +150,7 @@ saved_data = nil
 local failed_ok, failed_err = Epub:translate_overlay({
     book_path = "/books/test.epub", mode = "all", fragment = "1",
     source_lang = "auto", target_lang = "zh-Hans", provider = "microsoft_free",
-    progress_path = "/tmp/dt_overlay_provider_failed_progress.txt",
+    progress_path = TEST_DIR .. ".failed-progress.txt",
     output_dir = DATA_DIR .. "/out_failed",
     translate = function() return nil, { message = "offline" } end,
     translate_batch = function() return { false } end,
@@ -160,7 +162,7 @@ assert(saved_data == nil, "all-failed provider switch must not write an empty ch
 local missing_ok, missing_err = Epub:translate_overlay({
     book_path = "/books/test.epub", mode = "all", fragment = "1",
     source_lang = "auto", target_lang = "zh-Hans",
-    progress_path = "/tmp/p.txt", output_dir = "/tmp/out_missing",
+    progress_path = TEST_DIR .. ".p.txt", output_dir = TEST_DIR .. "/out_missing",
     translate = function(text) return text end,
     translate_batch = function(texts) return texts end,
 })

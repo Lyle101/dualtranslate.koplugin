@@ -23,7 +23,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local ROOT = "/tmp/dt_mcp_import_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_mcp_import_test." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 os.execute('mkdir -p "' .. ROOT .. '"')
 
@@ -167,8 +169,43 @@ do
         { id = "s000002", text = "第一段下" },
         { id = "s000003", text = "第二章译文" },
     })
-    local summary, err = Store.importResult(job, result, { set_display = true })
+    local progress_events = {}
+    local summary, err = Store.importResult(job, result, {
+        set_display = true,
+        on_progress = function(progress)
+            progress_events[#progress_events + 1] = progress
+        end,
+    })
     check("导入成功", summary ~= nil, tostring(err))
+    local phases = {}
+    local last_done, monotonic = 0, true
+    for _, progress in ipairs(progress_events) do
+        phases[progress.phase] = true
+        if progress.phase == "import" and progress.done < last_done then
+            monotonic = false
+        end
+        if progress.phase == "import" then last_done = progress.done end
+    end
+    check("导入进度覆盖各阶段", phases.prepare and phases.import
+        and phases.entries and phases.manifest and phases.done,
+        table.concat({ tostring(phases.prepare), tostring(phases.import),
+            tostring(phases.entries), tostring(phases.manifest),
+            tostring(phases.done) }, ","))
+    check("导入进度按章节单调", monotonic)
+    check("导入进度总数=任务章节数",
+        progress_events[#progress_events] and progress_events[#progress_events].total == 2,
+        progress_events[#progress_events]
+            and tostring(progress_events[#progress_events].total))
+    check("导入进度最终 done=total",
+        progress_events[#progress_events]
+            and progress_events[#progress_events].done == 2,
+        progress_events[#progress_events]
+            and tostring(progress_events[#progress_events].done))
+    -- A broken progress writer must not turn a valid import into a failure.
+    local reimported = Store.importResult(job, result, {
+        on_progress = function() error("progress writer failed") end,
+    })
+    check("进度回调抛错不影响导入", reimported ~= nil)
     check("统计 submitted", summary and summary.submitted == 3)
     check("统计 accepted(parent)", summary and summary.accepted == 2)
     check("DB 两条 parent 行", #db_rows() == 2)

@@ -23,7 +23,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local ROOT = "/tmp/dt_store_delete_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_store_delete_test." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 os.execute('mkdir -p "' .. ROOT .. '"')
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -100,6 +101,100 @@ def test_list_jobs(service: JobService) -> None:
     assert job["job_id"] == JOB_ID
     assert job["total"] == 3
     assert job["status"] == "exported"
+
+
+def test_import_progress_is_visible_without_waiting_for_commit_lock(
+    service: JobService, tmp_path: Path
+) -> None:
+    """A long dt_commit_job holds the per-job lock; status must still answer."""
+    service.confirm_model(JOB_ID, "gpt-5")
+    service.submit(JOB_ID, [{"id": "s000001", "text": "a"}])
+    state_path = (
+        tmp_path / "device/cache/dualtranslate/mcp/jobs" / JOB_ID / "state.json"
+    )
+    state_path.write_text(
+        json.dumps(
+            {
+                "schema": "dualtranslate.state.v1",
+                "status": "importing",
+                "provider_id": "mcp:gpt-5",
+                "model_name": "gpt-5",
+                "submitted": 1,
+                "total": 3,
+                "updated_at": 1760000000,
+                "progress": {
+                    "phase": "import", "done": 1, "total": 3,
+                    "started_at": 1759999990, "updated_at": 1760000000,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Hold the lock in *this* thread.  An RLock is re-entrant, so calling
+    # job_status here would pass even if it used the blocking reader; a second
+    # thread proves the read path does not wait for commit.
+    lock = service._job_lock(JOB_ID)
+    lock.acquire()
+    result: dict = {}
+
+    def read_status() -> None:
+        result["status"] = service.job_status(JOB_ID)
+        result["job"] = service.get_job(JOB_ID)
+
+    thread = threading.Thread(target=read_status)
+    thread.start()
+    thread.join(timeout=2)
+    still_blocked = thread.is_alive()
+    lock.release()
+    if still_blocked:
+        thread.join(timeout=2)
+    assert not still_blocked, "job_status waited for the commit lock"
+    status = result["status"]
+    job = result["job"]
+    assert status["status"] == "importing"
+    assert status["progress"]["done"] == 1
+    assert status["submitted"] == 1
+    assert job["progress"]["phase"] == "import"
+    assert service.list_jobs()[0]["progress"]["total"] == 3
+
+
+def test_commit_maps_device_busy_to_retryable_status(tmp_path: Path) -> None:
+    """A second PC holding the job lock is not a malformed request."""
+    device = tmp_path / "device"
+    job_dir = device / "cache/dualtranslate/mcp/jobs" / JOB_ID
+    job_dir.mkdir(parents=True)
+    (job_dir / "job.json").write_text(json.dumps(make_job()), encoding="utf-8")
+    (job_dir / "state.json").write_text(
+        json.dumps({"schema": "dualtranslate.state.v1", "status": "exported",
+                    "submitted": 0, "total": 3}),
+        encoding="utf-8",
+    )
+
+    class BusyTransport(LocalTransport):
+        def rpc(self, argv, stdin=None):  # noqa: ANN001 - mirrors the protocol
+            if argv and argv[0] == "put":
+                raise TransportError("DEVICE_BUSY: job is locked by another writer")
+            return super().rpc(argv, stdin)
+
+    config = Config(
+        transport="local",
+        ko_root=KO_ROOT,
+        local_root=str(device),
+        work_dir=tmp_path / "work",
+    )
+    service = JobService(config, BusyTransport(KO_ROOT, str(device)))
+    service.confirm_model(JOB_ID, "gpt-5")
+    service.submit(
+        JOB_ID,
+        [
+            {"id": "s000001", "text": "一"},
+            {"id": "s000002", "text": "二"},
+            {"id": "s000003", "text": "三"},
+        ],
+    )
+    reply = service.commit(JOB_ID)
+    assert reply["ok"] is False
+    assert reply["status"] == "import_in_progress"
 
 
 def test_get_job_carries_options(service: JobService, tmp_path: Path) -> None:

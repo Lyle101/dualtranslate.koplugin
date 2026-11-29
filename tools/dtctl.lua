@@ -356,20 +356,44 @@ local function write_atomic(path, data)
     return true
 end
 
--- Per-job lock for put (mkdir semantics, stale after 300 s).
-local function with_job_lock(dir, fn)
+-- Per-job lock for put/import (mkdir semantics).  put is quick; import writes
+-- a whole book, so its holder refreshes the lock mtime after every progress
+-- write.  Reclaiming a stale lock is two-step (re-stat immediately before
+-- rmdir) so a lock a competitor just recreated is not deleted.
+local function with_job_lock(dir, fn, stale_seconds)
+    stale_seconds = tonumber(stale_seconds) or 300
     local lock = dir .. "/.lock"
     local function acquire()
         if lfs.mkdir(lock) then return true end
         local mtime = lfs.attributes(lock, "modification")
-        if mtime and os.time() - mtime > 300 then
-            lfs.rmdir(lock)
-            return lfs.mkdir(lock) == true
+        local stale = mtime and os.time() - mtime > stale_seconds
+        if stale then
+            local current = lfs.attributes(lock, "modification")
+            stale = current and os.time() - current > stale_seconds
         end
-        return false
+        if not stale then return false end
+        local mode
+        if lfs.symlinkattributes then
+            mode = lfs.symlinkattributes(lock, "mode")
+        else
+            mode = lfs.attributes(lock, "mode")
+        end
+        if mode == "directory" then
+            lfs.rmdir(lock)
+        elseif mode then
+            pcall(os.remove, lock)
+        end
+        -- A competitor may have won the reclaim between removal and mkdir;
+        -- do not delete or overwrite their fresh lock.  If removal failed,
+        -- report busy instead of pretending the lock is gone.
+        if lfs.attributes(lock, "mode") then return false end
+        return lfs.mkdir(lock) == true
+    end
+    local function touch()
+        pcall(lfs.touch, lock, os.time(), os.time())
     end
     if not acquire() then return nil, "job is locked by another writer" end
-    local ok, result, err = pcall(fn)
+    local ok, result, err = pcall(fn, touch)
     lfs.rmdir(lock)
     if not ok then error(result, 0) end
     return result, err
@@ -447,6 +471,12 @@ handlers.cat = function(opts)
     return { ok = true, name = name, exists = true, bytes = #content, content = content }
 end
 
+-- An import that lost its process (SSH timeout, kill, dead battery) leaves
+-- status=importing behind.  The reader must not wait forever: after this many
+-- seconds without a progress write, mark the snapshot stale so the PC can
+-- offer a retry.  This is a read-only annotation; dtctl never rewrites state.
+local IMPORT_STALE_SECONDS = 900
+
 handlers["job-status"] = function(opts)
     local job_path, job_id_or_err = validate_job_path(opts.job)
     if not job_path then return nil, job_id_or_err end
@@ -503,6 +533,17 @@ handlers["job-status"] = function(opts)
     if options.max_chars_per_segment == nil and meta then
         options.max_chars_per_segment = meta.max_chars_per_segment
     end
+    local progress = state.progress
+    if type(progress) == "table" and state.status == "importing" then
+        local updated = tonumber(progress.updated_at)
+            or tonumber(state.updated_at) or 0
+        if updated > 0 and os.time() - updated > IMPORT_STALE_SECONDS then
+            local copy = {}
+            for key, value in pairs(progress) do copy[key] = value end
+            copy.stale = true
+            progress = copy
+        end
+    end
     return {
         ok = true, job_id = job_id,
         book_path = book.device_path,
@@ -526,6 +567,10 @@ handlers["job-status"] = function(opts)
         provider_id = state.provider_id,
         model_name = state.model_name,
         submitted = tonumber(state.submitted) or 0,
+        updated_at = tonumber(state.updated_at) or 0,
+        -- phase/done/total while dtctl import is writing the book; nil
+        -- otherwise.  The PC shows it instead of retrying a live import.
+        progress = progress,
     }
 end
 
@@ -636,10 +681,14 @@ function handlers.put(opts)
         return nil, "--name must be state.json, result.partial.json or result.json"
     end
     local target = dir .. "/" .. name
-    return with_job_lock(dir, function()
+    local result, err = with_job_lock(dir, function()
         if not write_atomic(target, raw) then return nil, "cannot write target file" end
         return { ok = true, path = target, bytes = #raw }
     end)
+    if not result and err and err:find("locked", 1, true) then
+        return { ok = false, code = "DEVICE_BUSY", message = err }
+    end
+    return result, err
 end
 
 -- Per-job, per-provider ledger of segment ids earlier imports of *this* job
@@ -697,10 +746,7 @@ local function save_imported_ids(dir, ledger, key, ids)
     return write_atomic(dir .. "/imported.txt", encoded)
 end
 
-function handlers.import(opts)
-    local job_path, job_id_or_err = validate_job_path(opts.job, true)
-    if not job_path then return nil, job_id_or_err end
-    local job_id = job_id_or_err
+local function import_job(job_id, opts, touch_lock)
     local result_path = opts.result
     if result_path then
         local normalized = normalize_path(result_path)
@@ -731,11 +777,61 @@ function handlers.import(opts)
     local previous, ledger, provider_key, ledger_err = load_imported_ids(
         Mcp.jobDir(job_id), result_provider)
     if not previous then return nil, ledger_err end
+    -- Importing a whole book takes minutes.  Publish a phase/count in
+    -- state.json while the work runs, so dt_job_status can answer without
+    -- waiting for the commit lock and the agent does not start a second
+    -- commit.  A failed import restores the previous status.
+    local previous_status = state.status
+    if previous_status == "importing" then
+        -- A killed import left this behind and its lock went stale; a retry
+        -- must not "restore" the stuck status on failure.
+        previous_status = "submitted"
+    end
+    local started_at = os.time()
+    local state_warned = false
+    local function save_state()
+        -- Best effort: a full or read-only job directory must not turn an
+        -- import that is otherwise succeeding into a failure, but the user
+        -- should still see why the progress/status did not move.
+        if not Mcp.saveState(job_id, state) and not state_warned then
+            state_warned = true
+            io.stderr:write("dualtranslate: cannot write state.json\n")
+        end
+    end
+    local function on_progress(progress)
+        if touch_lock then touch_lock() end
+        state.status = "importing"
+        state.progress = {
+            phase = progress.phase,
+            done = progress.done,
+            total = progress.total,
+            started_at = started_at,
+            updated_at = os.time(),
+        }
+        save_state()
+    end
+    -- No pre-write: Store.importResult reports "prepare" only after validating
+    -- the result, so an incomplete/bad result never flashes importing.
     local summary, import_err = Store.importResult(job, result, {
         allow_partial = opts["allow-partial"] == true,
         previously_accepted = previous,
+        on_progress = on_progress,
     })
-    if not summary then return nil, import_err end
+    if not summary then
+        if state.status == "importing" then
+            state.status = previous_status or "submitted"
+            state.progress = nil
+            save_state()
+        end
+        -- The book lock is held by a running translation/import.  This is
+        -- the same retryable condition as a busy job lock, not a malformed
+        -- request; the PC maps DEVICE_BUSY to import_in_progress.
+        if import_err and tostring(import_err):lower():find("lock", 1, true) then
+            return { ok = false, code = "DEVICE_BUSY",
+                message = tostring(import_err) }
+        end
+        return nil, import_err
+    end
     -- The ledger is written before state.json: a crash in between leaves the
     -- next run with coverage but an "unfinished" state (retryable), never the
     -- reverse (finished state with lost coverage).
@@ -754,6 +850,7 @@ function handlers.import(opts)
     -- the 7-day retention would never collect it (10.2).
     state.submitted = summary.covered or summary.submitted
     state.total = summary.total
+    state.progress = nil
     Mcp.saveState(job_id, state)
     -- Design 10.2: the import just succeeded, so this is the moment to drop
     -- finished job directories older than the retention window (job.json
@@ -774,6 +871,23 @@ function handlers.import(opts)
     summary.failed_chapters = as_array(summary.failed_chapters)
     return { ok = true, job_id = job_id, imported = summary,
         removed_jobs = removed_jobs }
+end
+
+-- Import writes state.json and reads/writes the ledger, so it has to hold the
+-- same per-job lock as put: two imports of one job would otherwise race on the
+-- lockfile-free state and on the book lock (the second one's "restore previous
+-- status" could overwrite a completed import).  A killed import is reclaimable
+-- after IMPORT_STALE_SECONDS, which matches the stale progress marker.
+function handlers.import(opts)
+    local job_path, job_id_or_err = validate_job_path(opts.job, true)
+    if not job_path then return nil, job_id_or_err end
+    local result, err = with_job_lock(Mcp.jobDir(job_id_or_err), function(touch_lock)
+        return import_job(job_id_or_err, opts, touch_lock)
+    end, IMPORT_STALE_SECONDS)
+    if not result and err and err:find("locked", 1, true) then
+        return { ok = false, code = "DEVICE_BUSY", message = err }
+    end
+    return result, err
 end
 
 handlers["list-providers"] = function(opts)
@@ -916,4 +1030,7 @@ if not ok then
 end
 if not result then fail("INVALID_ARGUMENT", tostring(err)) end
 real_print(JSON.encode(result))
-os.exit(0)
+-- A handler can return a structured retryable error (DEVICE_BUSY) instead of
+-- raising: the JSON still carries the code, and the exit status must not tell
+-- a shell caller that it succeeded.
+os.exit(type(result) == "table" and result.ok == false and 1 or 0)

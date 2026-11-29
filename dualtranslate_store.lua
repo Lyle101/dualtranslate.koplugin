@@ -618,14 +618,62 @@ function Store.importResult(job, result, opts)
         return nil, "结果中没有可导入的完整段落"
     end
 
+    -- Import progress for the PC side (17 Q5 follow-up).  A 646-chapter book
+    -- takes about two minutes; without a phase/count the agent cannot tell a
+    -- long import from a stuck one and may call commit again.  Chapter indexes
+    -- are the unit the user sees in the chapter picker.
+    local progress_chapters, progress_chapter_count = {}, 0
+    -- Count the chapters this run actually writes, not every chapter in the
+    -- job: a partial import of 10 chapters should not jump from 10/646 to
+    -- 646/646 when it reaches the entries phase.
+    for _, parent in ipairs(complete) do
+        local index = tonumber(parent.chapter_index)
+        if index and not progress_chapters[index] then
+            progress_chapters[index] = true
+            progress_chapter_count = progress_chapter_count + 1
+        end
+    end
+    if progress_chapter_count == 0 then
+        for _, chapter in ipairs(job.chapters or {}) do
+            local index = tonumber(chapter.index)
+            if index and not progress_chapters[index] then
+                progress_chapters[index] = true
+                progress_chapter_count = progress_chapter_count + 1
+            end
+        end
+    end
+    -- If the job has no chapter indexes at all, count parent paragraphs as
+    -- progress units so the import phase still reports something.
+    local progress_unit_total = progress_chapter_count > 0
+        and progress_chapter_count or #complete
+    local touch_book_lock
+    local function report_progress(phase, done, total)
+        -- Keep the book lock fresh through a long import; a reader checkpoint
+        -- must not reclaim it as stale while SQLite is still being written.
+        if touch_book_lock then pcall(touch_book_lock) end
+        if type(opts.on_progress) ~= "function" then return end
+        -- Reporting is observability, never a reason to abort an import.
+        pcall(opts.on_progress, {
+            phase = phase,
+            done = done,
+            total = total,
+            segments = #(job.segments or {}),
+        })
+    end
+    report_progress("prepare", 0, progress_unit_total)
+
     local dir = Store.bookDir(book_path, target_lang)
     local cache = opts.cache or default_cache()
     local lock_opts = { timeout = tonumber(opts.lock_timeout) }
-    return Lock.withBookLock(dir, function()
+    return Lock.withBookLock(dir, function(lock_touch)
+        touch_book_lock = lock_touch
         if not cache:open() then return nil, "缓存数据库不可用" end
+        report_progress("import", 0, progress_unit_total)
 
         -- 1) SQLite rows.  provider metadata is written first so later menu
         -- reads already have a display name.
+        local written_chapters, written_count, written_parents = {}, 0, 0
+        local last_progress_at = 0
         local db_ok, db_err = run_transaction(cache, function()
             -- _execute reports failure by returning false instead of raising,
             -- so an ignored return value would commit a half-written result
@@ -648,12 +696,31 @@ function Store.importResult(job, result, opts)
                         chapter_index = parent.chapter_index,
                     })
                 if stored == false then error("无法写入译文行") end
+                written_parents = written_parents + 1
+                local chapter_index = tonumber(parent.chapter_index)
+                if chapter_index and not written_chapters[chapter_index] then
+                    written_chapters[chapter_index] = true
+                    written_count = written_count + 1
+                end
+                local done = progress_chapter_count > 0
+                    and written_count or written_parents
+                -- Once per wall-clock second: state.json is on the same slow
+                -- eMMC as the database this loop is writing.
+                local now = os.time()
+                if now ~= last_progress_at
+                    or (progress_unit_total > 0 and done == progress_unit_total) then
+                    last_progress_at = now
+                    report_progress("import", math.min(done, progress_unit_total),
+                        progress_unit_total)
+                end
             end
         end)
         if not db_ok then
             local message = type(db_err) == "table" and db_err.message or tostring(db_err)
             return nil, "写入数据库失败：" .. tostring(message)
         end
+
+        report_progress("entries", progress_unit_total, progress_unit_total)
 
         -- 2) entries/<provider>.json: merge by selector so unsubmitted
         -- paragraphs and other providers' files stay untouched.
@@ -874,6 +941,7 @@ function Store.importResult(job, result, opts)
                 display_skipped = true
             end
         end
+        report_progress("manifest", progress_unit_total, progress_unit_total)
         if not Overlay.saveManifest(dir, manifest) then
             return nil, "无法写入 manifest（数据库与条目已更新，可稍后修复）"
         end
@@ -897,6 +965,7 @@ function Store.importResult(job, result, opts)
         if Overlay.warmCssTemplate then
             pcall(Overlay.warmCssTemplate, dir, entries, provider_id)
         end
+        report_progress("done", progress_unit_total, progress_unit_total)
 
         return {
             job_id = job.job_id,

@@ -7,7 +7,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local DATA = "/tmp/dt_state_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local DATA = "/tmp/dt_state_test." .. TEST_SUFFIX
 os.execute("rm -rf " .. DATA)
 os.execute("mkdir -p " .. DATA .. "/cache/dualtranslate")
 os.execute("mkdir -p " .. DATA .. "/settings")

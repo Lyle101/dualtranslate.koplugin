@@ -23,7 +23,9 @@ local function check(name, cond, detail)
     else failed = failed + 1; print("  FAIL:", name, detail or "") end
 end
 
-local ROOT = "/tmp/dt_dtctl_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_dtctl_test." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 os.execute('mkdir -p "' .. ROOT .. '"')
 local DATA = ROOT .. "/data"
@@ -370,13 +372,24 @@ do
     write_file(index_dir .. "/job.json",
         shell:sub(1, -2) .. ',"segments":[\n' .. table.concat(lines, ",\n") .. "\n]}")
     write_file(index_dir .. "/state.json", JSON.encode({
-        schema = "dualtranslate.state.v1", status = "exported", submitted = 0, total = 3 }))
+        schema = "dualtranslate.state.v1", status = "importing", submitted = 2, total = 3,
+        updated_at = 1760000000,
+        progress = { phase = "import", done = 1, total = 3,
+            started_at = 1759999990, updated_at = 1760000000 } }))
 
     local index_job_path = index_dir .. "/job.json"
     local status_out = rpc2({ argv = { "job-status", "--job", index_job_path } })
     local status = decode_single_line(status_out)
     check("索引 job-status", status and status.total == 3
         and #status.segment_ids == 3 and status.title == "Index", status_out)
+    check("job-status 透出导入进度", status and status.status == "importing"
+        and status.updated_at == 1760000000 and status.progress
+        and status.progress.phase == "import"
+        and status.progress.done == 1 and status.progress.total == 3, status_out)
+    -- The fixture is old, so a read must say the import may be dead without
+    -- mutating state.json (the next check reads the same file).
+    check("过期导入标 stale", status and status.progress
+        and status.progress.stale == true, status_out)
     check("索引 job-status options", status and status.options
         and #status.options.glossary == 1
         and status.options.glossary[1].source == "Darcy"
@@ -566,6 +579,22 @@ do
         write_file(dir .. "/state.json", JSON.encode(state))
     end
 
+    -- A second writer must get a retryable DEVICE_BUSY, not a generic
+    -- INVALID_ARGUMENT that the PC reports as a malformed request.
+    os.execute('mkdir -p "' .. dir .. '/.lock"')
+    local lock_body = ROOT .. "/lock-body.json"
+    write_file(lock_body, '{"schema":"dualtranslate.state.v1","status":"submitted"}')
+    local lock_out, lock_code = run("put --job " .. dir .. "/job.json --name state.json",
+        nil, lock_body)
+    local lock_data = decode_single_line(lock_out)
+    check("put 遇到 job 锁返回 DEVICE_BUSY", lock_code ~= 0 and lock_data
+        and lock_data.ok == false and lock_data.code == "DEVICE_BUSY", lock_out)
+    lock_out, lock_code = run("import --job " .. dir .. "/job.json")
+    lock_data = decode_single_line(lock_out)
+    check("import 遇到 job 锁返回 DEVICE_BUSY", lock_code ~= 0 and lock_data
+        and lock_data.ok == false and lock_data.code == "DEVICE_BUSY", lock_out)
+    os.execute('rmdir "' .. dir .. '/.lock"')
+
     write_result("result.partial.json", { { id = "s000001", text = "甲" } })
     local out, code = run("import --job " .. dir .. "/job.json --result "
         .. dir .. "/result.partial.json --allow-partial")
@@ -573,6 +602,9 @@ do
     check("第一批部分导入成功", code == 0 and data and data.ok == true, out)
     check("第一批 submitted=1", read_state().submitted == 1,
         tostring(read_state().submitted))
+    check("导入结束清掉 progress 且状态 committed",
+        read_state().status == "committed" and read_state().progress == nil,
+        read_state().status .. "/" .. tostring(read_state().progress))
 
     write_result("result.json", { { id = "s000002", text = "乙" } })
     out, code = run("import --job " .. dir .. "/job.json --result "
@@ -666,6 +698,9 @@ do
         local real_dir = jobs_root .. "/" .. real_id
         os.execute('mkdir -p "' .. real_dir .. '"')
         write_file(real_dir .. "/job.json", JSON.encode(job))
+        -- ln refuses to replace an existing file; remove the real job first,
+        -- otherwise the link assertions below were silently skipped.
+        os.remove(real_dir .. "/job.json")
         os.execute('ln -s "' .. outside .. '/job.json" "' .. real_dir .. '/job.json"')
         if lfs.symlinkattributes(real_dir .. "/job.json", "mode") == "link" then
             local out = run("cat --job " .. real_dir .. "/job.json --name job.json")
@@ -677,6 +712,8 @@ do
             check("job.json 链接：job-status 拒绝", data and data.ok == false
                 and data.message == "job.json is a symlink", out)
             os.remove(real_dir .. "/job.json")
+        else
+            print("  SKIP: job.json 链接创建失败")
         end
         write_file(real_dir .. "/job.json", JSON.encode(job))
         os.execute('ln -s "' .. outside .. '/state.json" "' .. real_dir .. '/state.json"')

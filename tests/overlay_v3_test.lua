@@ -26,7 +26,9 @@ local function check(name, cond, detail)
     end
 end
 
-local ROOT = "/tmp/dt_overlay_v3_test"
+local TEST_SUFFIX = dofile(((arg and arg[0] or ""):match("^(.*)/") or ".")
+    .. "/lib/test_env.lua")
+local ROOT = "/tmp/dt_overlay_v3_test." .. TEST_SUFFIX
 os.execute('rm -rf "' .. ROOT .. '"')
 os.execute('mkdir -p "' .. ROOT .. '"')
 
