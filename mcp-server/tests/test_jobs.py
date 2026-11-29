@@ -16,7 +16,7 @@ from dualtranslate_mcp.models import (
     slugify,
     validate_job,
 )
-from dualtranslate_mcp.transport import LocalTransport
+from dualtranslate_mcp.transport import LocalTransport, TransportError
 
 KO_ROOT = "/mnt/us/koreader"
 JOB_ID = "20261115_120000_0001"
@@ -255,6 +255,44 @@ def test_legacy_partial_follows_confirmed_state(
     assert service.job_status(JOB_ID)["submitted"] == 1
     assert (work / "translations.mcp_gpt-5.json").exists()
     assert not (work / "translations.unconfirmed.json").exists()
+
+
+def test_corrupt_provider_buffer_is_kept_aside(service: JobService) -> None:
+    # 3.3.x wrote the buffer without tmp+rename; a truncated file must not be
+    # read as {} and then replaced by the next submit.
+    service.confirm_model(JOB_ID, "gpt-5")
+    work = service._work_dir(JOB_ID)
+    buffer = work / "translations.mcp_gpt-5.json"
+    buffer.write_text("{truncated", encoding="utf-8")
+    assert service.job_status(JOB_ID)["submitted"] == 0
+    assert not buffer.exists()
+    corrupt = work / "translations.mcp_gpt-5.json.corrupt"
+    assert corrupt.read_text(encoding="utf-8") == "{truncated"
+    service.submit(JOB_ID, [{"id": "s000001", "text": "a"}])
+    assert service.job_status(JOB_ID)["submitted"] == 1
+    assert corrupt.exists()
+
+
+def test_reconfirm_same_model_tolerates_a_failed_upload(
+    service: JobService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Re-confirming the same model is a no-op the agent may call again after a
+    # restart.  It corrects a stale count locally, but a flaky device link must
+    # not turn that into an error.
+    service.confirm_model(JOB_ID, "gpt-5")
+    service.submit(JOB_ID, [{"id": "s000001", "text": "a"}])
+    state = service.load_state(JOB_ID)
+    state["submitted"] = 0
+    service._save_state_local(JOB_ID, state)
+
+    def boom(job_id: str, name: str, payload: dict) -> str:
+        raise TransportError("link down")
+
+    monkeypatch.setattr(service, "_upload", boom)
+    reply = service.confirm_model(JOB_ID, "gpt-5")
+    assert reply["submitted"] == 1
+    # The local cache carries the correction; the device copy follows later.
+    assert service.load_state(JOB_ID)["submitted"] == 1
 
 
 def test_commit_does_not_use_another_providers_buffer(service: JobService) -> None:

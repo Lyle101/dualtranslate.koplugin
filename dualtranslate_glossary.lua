@@ -419,8 +419,9 @@ function Glossary.loadFile(path)
     return { terms = terms, style_guide = style }
 end
 
--- Missing per-language file falls back to the pre-3.4 shared default once, so
--- an upgrade does not make the user's saved default disappear.  A corrupt
+-- A language without a default file of its own falls back to the pre-3.4
+-- shared default, so an upgrade does not make the user's saved default
+-- disappear (saving a default for that language ends the fallback).  A corrupt
 -- per-language file is reported instead of silently replaced by the shared
 -- one.  legacy_default lets the menu say where the terms came from.
 function Glossary.loadDefault(target_lang)

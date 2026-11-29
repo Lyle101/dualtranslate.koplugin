@@ -13,13 +13,18 @@
 - **任务目录的父目录链接也被拒绝**：3.3.1 只检查 `mcp/jobs` 最后一级与任务目录/
   文件；`cache/` 或 `cache/dualtranslate/` 本身被换成符号链接时，任务读写与 7 天
   保留仍会跟到链接目标。现在 `Mcp.jobsRootIsLink` 逐级检查 `cache`、
-  `cache/dualtranslate`、`.../mcp` 与 `jobs`，`dtctl` 的路径校验复用同一判断。
-  `/mnt/us` 是 world-writable，这里选择失败关闭：要把缓存放到别的卷，请改
-  KOReader 的数据目录，而不是给缓存目录做链接。
+  `cache/dualtranslate`、`.../mcp` 与 `jobs`，`dtctl` 的路径校验复用同一判断，
+  `Mcp.readJson` / `Mcp.writeJson` 也在入口拒绝（否则按 id 读任务、`saveState`
+  这类直接调用仍会被父目录链接改道；写入在 `mkdir_p` 之前就拒绝，不会先在链接
+  目标里建目录）。`/mnt/us` 是 world-writable，这里选择失败关闭：要把缓存放到
+  别的卷，请改 KOReader 的数据目录，而不是给缓存目录做链接。
 - **原子写的 `.tmp` 不再有 TOCTOU 窗口**：`Tools.open_temp` 在 Linux/macOS/BSD
   上用 `open(O_CREAT|O_TRUNC|O_NOFOLLOW)` 打开临时文件，链接会被内核直接拒绝；
-  移除链接后重试仍遇到链接则放弃，而不是退回会跟随链接的 `io.open`。没有
-  `O_NOFOLLOW` 的平台仍走原来的「先删链接再打开」。
+  移除链接后重试仍遇到链接则放弃，而不是退回会跟随链接的 `io.open`。
+  加载时用一次真实的三参数调用自检：某些 KOReader 构建（`common/turbo/cdef.lua`
+  在 `ffi/posix_h` 不可用时）已经声明过两参数 `open()`，LuaJIT 会保留首个原型，
+  三参数调用会直接抛错——自检发现这种情况就退回旧行为，而不是让每次保存都失败。
+  没有 FFI / `O_NOFOLLOW` 的平台同样走原来的「先删链接再打开」。
 - **PC 端按模型保存未提交译文**：`mcp-server` 的本地工作副本从每任务一份
   `translations.json` 改为 `translations.<provider>.json`。换模型不再清空旧模型
   未提交的段落，也不会把旧模型的文字当成新模型的产出；换回来仍能看到原模型的
@@ -27,15 +32,17 @@
   （没有确认过则归到待确认缓冲区，首次确认时继承）。
 - **换模型后的 PC 进度不再归零**：`dt_job_status` / `dt_get_job` / `dt_commit_job`
   读取当前 provider 自己的缓冲区；设备端账本本来就是按 provider 分组的，两边
-  口径一致。
+  口径一致。重复确认同一个模型不再因为设备一时连不上而报错（只更正本地计数，
+  下次提交/导入再上传）；工作副本的译文缓冲、`state.json` 与 `result.json` 都改为
+  原子写；被截断的旧缓冲会另存为 `.corrupt`，不会被下次提交静默覆盖。
 
 ### 新增
 
 - **默认术语表按目标语言分别保存**：`cache/dualtranslate/glossary.default.<lang>.json`
   （目标语言代码经过文件名净化）。「存为默认」写入当前目标语言的文件，
-  「载入默认」优先读当前语言；升级后第一次读不到当前语言文件时会回退到旧的
-  `glossary.default.json`，并在确认框里标注「旧版共用默认」。损坏的当前语言
-  文件不会被旧文件静默顶替。
+  「载入默认」优先读当前语言；当前语言还没有自己的默认表时会回退到旧的
+  `glossary.default.json`，并在确认框里标注「旧版共用默认」（存过该语言的默认后
+  就不再回退）。损坏的当前语言文件不会被旧文件静默顶替。
 
 ### 改进
 

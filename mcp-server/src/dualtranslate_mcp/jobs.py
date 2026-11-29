@@ -149,9 +149,10 @@ class JobService:
         return state
 
     def _save_state_local(self, job_id: str, state: dict) -> None:
-        self._state_cache(job_id).write_text(
-            json.dumps(state, ensure_ascii=False), encoding="utf-8"
-        )
+        # Readers (job_status, get_job) load this cache while another thread
+        # writes it; a torn file decoded as "no state" and fell back to a
+        # device round trip -- or failed outright when the transport is USB.
+        self._write_json_atomic(self._state_cache(job_id), state)
 
     def _save_state(self, job_id: str, state: dict) -> None:
         self._save_state_local(job_id, state)
@@ -171,6 +172,16 @@ class JobService:
         try:
             data = json.loads(raw)
         except json.JSONDecodeError:
+            # 3.3.x wrote this buffer without tmp+rename, so a crash could
+            # leave a truncated file.  Reading it as {} would let the next
+            # submit replace the only copy of the model's work: keep the bytes
+            # beside it (the glossary does the same) and start empty.  A
+            # read-only status call may therefore rename it once; if the work
+            # dir itself is read-only the rename fails and the bytes stay.
+            try:
+                path.replace(path.with_name(path.name + ".corrupt"))
+            except OSError:
+                pass
             return {}
         if not isinstance(data, dict):
             return {}
@@ -198,10 +209,14 @@ class JobService:
         return {str(key): str(value) for key, value in data.items()}
 
     @staticmethod
-    def _write_partial_file(path: Path, translations: dict[str, str]) -> None:
-        """Atomically replace a buffer; a crash must not leave half JSON."""
-        raw = json.dumps(translations, ensure_ascii=False)
-        temporary = path.with_name(path.name + ".tmp")
+    def _write_json_atomic(path: Path, payload: object) -> None:
+        """Atomically replace a JSON file; a crash must not leave half JSON."""
+        raw = json.dumps(payload, ensure_ascii=False)
+        # Unique per writer: the state cache is also written from unlocked
+        # read paths, so two threads must not share one scratch name.
+        temporary = path.with_name(
+            f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}"
+        )
         try:
             temporary.write_text(raw, encoding="utf-8")
             os.replace(temporary, path)
@@ -211,6 +226,10 @@ class JobService:
                     temporary.unlink()
                 except OSError:
                     pass
+
+    @classmethod
+    def _write_partial_file(cls, path: Path, translations: dict[str, str]) -> None:
+        cls._write_json_atomic(path, translations)
 
     def _current_provider(self, job_id: str) -> str:
         provider_id = self.load_state(job_id).get("provider_id")
@@ -411,7 +430,14 @@ class JobService:
             current = len(self._load_partial(job_id, state["provider_id"]))
             if current > int(state.get("submitted") or 0):
                 state["submitted"] = current
-                self._save_state(job_id, state)
+                self._save_state_local(job_id, state)
+                # A no-op re-confirmation used to be a pure local read; do not
+                # turn it into an error when the device is briefly unreachable.
+                # The next submit/commit uploads the corrected count.
+                try:
+                    self._upload_state(job_id, state)
+                except TransportError:
+                    pass
             return {"job_id": job_id, **state}
         provider_id = provider_id_for(model_name)
         old_provider = state.get("provider_id")
@@ -501,7 +527,7 @@ class JobService:
 
         result = build_result(job_id, segment_ids, state, translations)
         result_path = self._work_dir(job_id) / "result.json"
-        result_path.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
+        self._write_json_atomic(result_path, result)
 
         upload = self._upload(job_id, "result.json", result)
         if upload != "uploaded":

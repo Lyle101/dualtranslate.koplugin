@@ -122,8 +122,21 @@ end
 function Mcp.readJson(path)
     -- A link planted in the world-writable jobs tree would otherwise make
     -- every reader (state/meta/options/job) follow it.  Lists already drop
-    -- linked job directories; this covers links at the file itself.
+    -- linked job directories; this covers links at the file itself -- and at
+    -- any ancestor, so a caller that loads a job by id (exportJob's resume
+    -- path, dtctl) cannot be redirected through cache/ or cache/dualtranslate/.
+    if Mcp.jobsRootIsLink() then
+        warn_unsafe_jobs_root()
+        return nil
+    end
     if lfs.symlinkattributes and lfs.symlinkattributes(path, "mode") == "link" then
+        return nil
+    end
+    -- The job directory itself is the parent here; a link at that level would
+    -- hand the caller JSON from anywhere on the device.
+    local parent = path:match("^(.*)/[^/]+$")
+    if parent and lfs.symlinkattributes
+        and lfs.symlinkattributes(parent, "mode") == "link" then
         return nil
     end
     local raw = read_file(path)
@@ -134,10 +147,23 @@ function Mcp.readJson(path)
 end
 
 function Mcp.writeJson(path, data)
+    -- Check before mkdir_p: creating the parent through a linked ancestor
+    -- would already build directories inside the link target.
+    if Mcp.jobsRootIsLink() then
+        warn_unsafe_jobs_root()
+        return false
+    end
     local ok, encoded = pcall(JSON.encode, data)
     if not ok or not encoded then return false end
     local parent = path:match("^(.*)/[^/]+$")
-    if parent and not Tools.mkdir_p(parent) then return false end
+    if parent then
+        -- Refuse a linked job directory before mkdir_p: creating a directory
+        -- "inside" it would land in the link target.
+        if lfs.symlinkattributes and lfs.symlinkattributes(parent, "mode") == "link" then
+            return false
+        end
+        if not Tools.mkdir_p(parent) then return false end
+    end
     return write_file(path, encoded)
 end
 

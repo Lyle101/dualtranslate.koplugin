@@ -804,6 +804,13 @@ do
                 tostring(Mcp.countJobs()))
             check("符号链接不增加清理计数", removed_link == 0,
                 tostring(removed_link))
+            -- A direct read/write by job id must not go through the link
+            -- either: the list is not the only entry point.
+            check("符号链接任务目录不被 readJson 跟随",
+                Mcp.readJson(link .. "/state.json") == nil)
+            check("符号链接任务目录不被 writeJson 使用",
+                Mcp.writeJson(link .. "/meta2.json", {}) == false
+                and lfs.attributes(outside .. "/meta2.json", "mode") == nil)
             -- rmtree itself must remove the link, not walk into it.
             Tools.rmtree(link)
             check("rmtree 只删链接本身",
@@ -824,12 +831,34 @@ end
 print("== 4b. jobs 根目录本身是符号链接 ==")
 do
     local jobs = Mcp.jobsDir()
-    Tools.mkdir_p(jobs)
     local real = jobs .. ".real"
+    -- A run that died between the rename and the restore leaves a link (or a
+    -- real tree) behind; repair it instead of failing the next run.
+    if lfs.symlinkattributes and lfs.symlinkattributes(jobs, "mode") == "link" then
+        os.remove(jobs)
+        if lfs.attributes(real, "mode") == "directory"
+            and not lfs.attributes(jobs, "mode") then
+            assert(os.rename(real, jobs))
+        end
+    end
+    Tools.mkdir_p(jobs)
     Tools.rmtree(real)
     if not lfs.symlinkattributes then
         print("  SKIP: 平台没有 symlinkattributes")
     else
+        -- Build the fixture while the real tree is still in place: with the
+        -- root linked, writeJson refuses on purpose (asserted below).
+        local inner = jobs .. "/20260101_000000_0099"
+        Tools.mkdir_p(inner)
+        assert(Mcp.writeJson(inner .. "/state.json", {
+            schema = Mcp.STATE_SCHEMA, status = "committed",
+            updated_at = os.time() - 30 * 86400, submitted = 1, total = 1 }))
+        assert(Mcp.writeJson(inner .. "/meta.json", {
+            schema = Mcp.META_SCHEMA, job_id = "20260101_000000_0099",
+            total = 1, book = {} }))
+        assert(Mcp.writeJson(inner .. "/job.json", {
+            schema = Mcp.JOB_SCHEMA, job_id = "20260101_000000_0099",
+            book = {}, chapters = {}, segments = {} }))
         assert(os.rename(jobs, real))
         os.execute('ln -s "' .. real .. '" "' .. jobs .. '"')
         if lfs.symlinkattributes(jobs, "mode") ~= "link" then
@@ -838,24 +867,22 @@ do
             assert(os.rename(real, jobs))
             print("  SKIP: 符号链接创建失败")
         else
-            local inner = real .. "/20260101_000000_0099"
-            Tools.mkdir_p(inner)
-            Mcp.writeJson(inner .. "/state.json", {
-                schema = Mcp.STATE_SCHEMA, status = "committed",
-                updated_at = os.time() - 30 * 86400, submitted = 1, total = 1 })
-            Mcp.writeJson(inner .. "/meta.json", {
-                schema = Mcp.META_SCHEMA, job_id = "20260101_000000_0099",
-                total = 1, book = {} })
-            Mcp.writeJson(inner .. "/job.json", {
-                schema = Mcp.JOB_SCHEMA, job_id = "20260101_000000_0099",
-                book = {}, chapters = {}, segments = {} })
+            local inner_real = real .. "/20260101_000000_0099"
             check("根链接：listJobs 为空", #Mcp.listJobs() == 0)
             check("根链接：countJobs 为 0", Mcp.countJobs() == 0)
             check("根链接：cleanup 不跟着删除", Mcp.cleanupExpiredJobs{ now = os.time() } == 0
-                and lfs.attributes(inner, "mode") == "directory")
+                and lfs.attributes(inner_real, "mode") == "directory")
             local exported, export_err = Mcp.exportJob{ book_path = ROOT .. "/nope.epub" }
             check("根链接：拒绝导出", exported == nil
                 and tostring(export_err):find("符号链接") ~= nil, tostring(export_err))
+            -- Direct readers/writers (loadJob, saveState, dtctl) go through
+            -- readJson/writeJson, which apply the same ancestor rule; otherwise
+            -- only the public entry points would be guarded.
+            check("根链接：拒绝读任务文件",
+                Mcp.readJson(inner_real .. "/state.json") == nil)
+            check("根链接：拒绝写任务文件",
+                Mcp.writeJson(real .. "/20260101_000000_0098/state.json", {}) == false
+                and lfs.attributes(real .. "/20260101_000000_0098", "mode") == nil)
             -- os.remove on a link removes the link itself; the real tree returns.
             os.remove(jobs)
             assert(os.rename(real, jobs))

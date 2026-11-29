@@ -18,6 +18,7 @@
     lua tests/overlay_revision_test.lua # revision 缓存键 / 模板替换 / 命中与失效 / 8MB LRU
     lua tests/template_gc_test.lua # 模板磁盘回收：过期 / 50MB 上限 / 跳过当前书 / 节流
     lua tests/glossary_test.lua # 术语表/风格指南：解析（空行/重复/全角等号/上限）/ 原子写 / 与 manifest 解耦
+    lua tests/open_temp_arity_test.lua # 别的模块先声明了两参数 open() 时，原子写仍可用且不跟随 .tmp 链接
     lua tests/store_delete_test.lua # P1-b：真实 SQLite 的按 provider 删除 / intent 收尾 / reconcile
     lua tests/p1c_switch_test.lua # P1-c：按服务切换主链（State/PageTrans/Reader v3/Epub checkpoint/菜单）
     lua tests/context_test.lua    # P1-c：context 透传契约（Epub → translate(_batch) / 缓存 meta / 只切分一次）
@@ -58,7 +59,7 @@ reader 进程，macOS 的 SDL 版连 `socketutil → device` 都过不去（`SDL
   `export KO_HOME=/tmp/dt_kohome`（datastorage 优先读这个变量）。
 - migration_test.lua / store_delete_test.lua / p1c_switch_test.lua 用真实 SQLite；lock_test.lua /
   overlay_v3_test.lua / overlay_revision_test.lua / template_gc_test.lua / glossary_test.lua /
-  outline_test.lua 用真实 lfs + json。
+  outline_test.lua 用真实 lfs + json；open_temp_arity_test.lua 用真实 lfs + ffi。
   均依赖 KOReader 自带库（默认 /Applications/KOReader.app/Contents/koreader，可用 KO_ROOT 覆盖），
   需用 luajit 运行，缺失时打印 SKIP 并退出 0。设备上要同时设 `KO_ROOT` 与 `LUA_CPATH`
   （`KO_ROOT=/mnt/us/koreader LUA_CPATH="/mnt/us/koreader/common/?.so;/mnt/us/koreader/libs/?.so;;"`），

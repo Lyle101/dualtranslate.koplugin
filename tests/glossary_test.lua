@@ -565,6 +565,7 @@ do
     Tools.mkdir_p(dir)
     local bad_mode, bad_mode_tmp = Tools.open_temp(dir .. "/glossary.json", "ab")
     check("非 wb 模式拒绝", bad_mode == nil and type(bad_mode_tmp) == "string")
+    check("拒绝时不留临时文件", not exists(dir .. "/glossary.json.tmp"))
     local tmp_link = dir .. "/glossary.json.tmp"
     os.execute('ln -s "' .. outside .. '" "' .. tmp_link .. '"')
     if lfs.symlinkattributes and lfs.symlinkattributes(tmp_link, "mode") == "link" then

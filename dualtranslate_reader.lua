@@ -18,6 +18,7 @@ local Coverage = require("dualtranslate_coverage")
 local Store = require("dualtranslate_store")
 local Tools = require("dualtranslate_tools")
 local Glossary = require("dualtranslate_glossary")
+local Languages = require("dualtranslate_languages")
 local TranslationUI = require("dualtranslate_ui")
 
 local Reader = {}
@@ -1109,7 +1110,9 @@ function dualtranslate:showGlossaryToolsDialog(menu)
     local dir = self:getBookCacheDirectory(book_path)
     -- Defaults are per target language (3.4.0): the same translator's terms
     -- for a Chinese translation should not be loaded into every language.
+    -- Messages show the display name; the file itself is keyed by the code.
     local target_lang = self:getTargetLang()
+    local lang_label = Languages.getNameByCode(target_lang)
     local dialog
     local function close() UIManager:close(dialog) end
     local function note(message)
@@ -1134,7 +1137,7 @@ function dualtranslate:showGlossaryToolsDialog(menu)
         end
         applied(string.format(
             _("已把本书术语表存为默认（%d 条，含风格指南，目标语言：%s）"),
-            #saved.terms, tostring(target_lang)))
+            #saved.terms, lang_label))
     end
 
     local function load_default()
@@ -1143,7 +1146,7 @@ function dualtranslate:showGlossaryToolsDialog(menu)
             if code == "missing" then
                 note(string.format(
                     _("还没有 %s 的默认术语表：先在某本书里「存为默认术语表」。"),
-                    tostring(target_lang)))
+                    lang_label))
             else
                 note(_("默认术语表不可读：") .. tostring(err))
             end
@@ -1172,7 +1175,7 @@ function dualtranslate:showGlossaryToolsDialog(menu)
                         end
                         applied(string.format(
                             _("已载入 %s 的默认术语表%s（%d 条，含风格指南）"),
-                            tostring(target_lang), legacy_note, #saved.terms))
+                            lang_label, legacy_note, #saved.terms))
                     end,
                 },
             }},

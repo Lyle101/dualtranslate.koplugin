@@ -103,6 +103,37 @@ if open_declared and (ffi.os == "Linux" or ffi.os == "Android") then
         end
     end
 end
+if open_declared then
+    -- ffi.cdef() accepts a prototype someone else already declared, but
+    -- LuaJIT keeps the *first* one.  Some KOReader builds define
+    -- open(const char *, int) in common/turbo/cdef.lua whenever ffi/posix_h
+    -- is unavailable; calling that prototype with a mode raises "wrong number
+    -- of arguments" -- and every atomic write in the plugin would fail.  Use
+    -- the exact call shape once instead of trusting the declaration.
+    local function ffi_io_usable()
+        local ok, fd = pcall(C.open, "/dev/null", 1, ffi.cast("int", 438))
+        if not ok then return false end
+        if fd >= 0 then
+            local wrote = pcall(C.write, fd, "", 0)
+            local closed = pcall(C.close, fd)
+            return wrote and closed
+        end
+        -- /dev/null is not openable here (chroot, seccomp): the open arity is
+        -- proven, and an invalid descriptor still exercises the other two
+        -- prototypes -- they return -1 instead of raising, with no effect.
+        return pcall(C.write, -1, "", 0) and pcall(C.close, -1)
+    end
+    if not ffi_io_usable() then
+        -- Degrade, do not fail: the fallback still works, it just cannot close
+        -- the unlink->open window.  Keep the reason visible in the debug log;
+        -- test loggers may only stub warn/err.
+        open_declared = false
+        if logger.dbg then
+            logger.dbg("dualtranslate: FFI open() is unusable here; "
+                .. "falling back to unlink-then-open for .tmp files")
+        end
+    end
+end
 
 -- Minimal file object for the FFI path: callers only use write()/close(),
 -- exactly what open_temp promises.  (io.open's handle cannot be constructed
@@ -114,11 +145,29 @@ function CFile:write(data)
     if self.closed then return nil end
     local length = #data
     local offset = 1
+    local interrupted = 0
     while offset <= length do
         local chunk = data:sub(offset, offset + 65535)
-        local written = C.write(self.fd, chunk, #chunk)
-        if written ~= #chunk then return nil end
-        offset = offset + #chunk
+        local requested = #chunk
+        local written = C.write(self.fd, chunk, requested)
+        -- A foreign declaration (void, size_t, ...) makes the return value
+        -- nil or a value that cannot be compared; treat it as a failed save
+        -- instead of raising from inside a write helper.
+        if type(written) ~= "number" and type(written) ~= "cdata" then
+            return nil
+        end
+        if written < 0 then
+            -- A signal interrupted the call: nothing was written, retry.  A
+            -- signal storm must not spin forever; stdio would give up too.
+            if ffi.errno() ~= 4 or interrupted >= 5 then return nil end -- EINTR
+            interrupted = interrupted + 1
+        elseif written == 0 or written > requested then
+            -- No progress, or more than we asked for (a size_t declaration
+            -- would turn -1 into a huge positive number).
+            return nil
+        else
+            offset = offset + tonumber(written)
+        end
     end
     return self
 end
