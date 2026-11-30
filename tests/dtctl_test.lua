@@ -593,7 +593,9 @@ do
     lock_data = decode_single_line(lock_out)
     check("import 遇到 job 锁返回 DEVICE_BUSY", lock_code ~= 0 and lock_data
         and lock_data.ok == false and lock_data.code == "DEVICE_BUSY", lock_out)
-    os.execute('rmdir "' .. dir .. '/.lock"')
+    -- rmdir(1) is denied in some sandboxes while the syscall is not; the
+    -- test only needs the lock gone, so use lfs like the code under test.
+    check("测试锁可移除", lfs.rmdir(dir .. "/.lock") == true)
 
     write_result("result.partial.json", { { id = "s000001", text = "甲" } })
     local out, code = run("import --job " .. dir .. "/job.json --result "
